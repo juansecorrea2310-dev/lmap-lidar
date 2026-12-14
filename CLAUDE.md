@@ -127,3 +127,13 @@ Sube primero `obralidar/VERSION`. Cada PC instala desde **Ajustes → Actualizac
 - **Respuestas cortas, en español y concretas.** Ella prueba en su PC y manda capturas.
 - **No digas que algo está listo sin haberlo probado.** Si algo no se pudo mejorar, dilo claro, sin rodeos.
 - Antes de publicar, prueba siempre la interfaz (ver arriba).
+
+## Repositorio y actualizaciones (desde 2026-12-14)
+
+- Código en GitHub (público): https://github.com/juansecorrea2310-dev/lmap-lidar (rama `main`).
+- Las actualizaciones NO usan GitHub Releases: el zip y `version.json` de cada versión van en la carpeta
+  `actualizaciones/` del repo. Origen para **Ajustes → Actualizaciones**:
+  `https://raw.githubusercontent.com/juansecorrea2310-dev/lmap-lidar/main/actualizaciones`
+- Para publicar una versión: probar (ver arriba), subir `obralidar/VERSION`, correr
+  `actualizador.publicar("<repo>/actualizaciones", "notas")` desde una copia limpia (sin `.git` ni `actualizaciones/`),
+  y hacer commit + push. Se puede borrar el zip de la versión anterior.
