@@ -1,0 +1,211 @@
+// Vista 3D con three.js: nube de puntos, terreno con ortofoto y grúas.
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/OrbitControls.js';
+
+const COL_SECTOR = [0x33d973, 0xf28c1a, 0xff2020, 0x737880];
+const COL_CLASE = { 0: [180, 180, 180], 1: [205, 205, 205], 2: [170, 115, 60], 3: [120, 200, 90], 4: [60, 170, 60], 5: [25, 125, 25], 6: [225, 85, 65], 7: [255, 0, 255], 9: [60, 120, 220], 17: [240, 200, 60] };
+
+function rampa(t, paradas) { // paradas: [[t,[r,g,b]],...]
+  t = Math.min(1, Math.max(0, t));
+  for (let i = 1; i < paradas.length; i++) {
+    if (t <= paradas[i][0]) {
+      const [t0, c0] = paradas[i - 1], [t1, c1] = paradas[i], k = (t - t0) / (t1 - t0 || 1);
+      return [c0[0] + (c1[0] - c0[0]) * k, c0[1] + (c1[1] - c0[1]) * k, c0[2] + (c1[2] - c0[2]) * k];
+    }
+  }
+  return paradas[paradas.length - 1][1];
+}
+const TERRENO = [[0, [40, 90, 170]], [0.15, [60, 160, 110]], [0.45, [215, 205, 120]], [0.75, [160, 110, 70]], [1, [245, 245, 245]]];
+const TURBO = [[0, [48, 18, 59]], [0.15, [70, 117, 237]], [0.35, [27, 229, 181]], [0.55, [164, 252, 60]], [0.7, [251, 185, 56]], [0.85, [232, 75, 13]], [1, [122, 4, 3]]];
+
+export class Vista3D {
+  constructor(el, cb) {
+    this.el = el; this.cb = cb;
+    this.escena = new THREE.Scene();
+    this.escena.background = new THREE.Color(0x10141b);
+    this.cam = new THREE.PerspectiveCamera(50, 1, 0.5, 50000);
+    this.cam.up.set(0, 0, 1);
+    this.rend = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    this.rend.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    el.appendChild(this.rend.domElement);
+    this.ctrl = new OrbitControls(this.cam, this.rend.domElement);
+    this.ctrl.enableDamping = true; this.ctrl.dampingFactor = 0.12; this.ctrl.screenSpacePanning = true;
+    this.escena.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2.2));
+    const sol = new THREE.DirectionalLight(0xffffff, 1.4); sol.position.set(-1, -1, 2); this.escena.add(sol);
+    this.grupoExa = new THREE.Group(); this.escena.add(this.grupoExa);
+    this.nube = null; this.datos = null; this.sup = null; this.gruasG = null;
+    this.ray = new THREE.Raycaster(); this.ray.params.Points.threshold = 0.4;
+    this.rend.domElement.addEventListener('dblclick', (e) => this._elegir(e));
+    new ResizeObserver(() => this._tam()).observe(el);
+    this._tam();
+    const bucle = () => { requestAnimationFrame(bucle); if (this.el.offsetParent !== null) { this.ctrl.update(); this.rend.render(this.escena, this.cam); } };
+    bucle();
+  }
+
+  _tam() {
+    const w = this.el.clientWidth || 800, h = this.el.clientHeight || 600;
+    this.rend.setSize(w, h); this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
+  }
+
+  exagerar(k) { this.grupoExa.scale.set(1, 1, k); }
+
+  limpiar() {
+    for (const o of [this.nube, this.sup, this.gruasG]) if (o) { this.grupoExa.remove(o); o.traverse?.(x => { x.geometry?.dispose(); x.material?.map?.dispose(); x.material?.dispose?.(); }); }
+    this.nube = this.sup = this.gruasG = null; this.datos = null; this._encuadrado = false;
+  }
+
+  // ------------------------------------------------ nube
+  cargarNube(buf, meta) {
+    const n = meta.n;
+    let o = 0;
+    const xyz = new Float32Array(buf, o, n * 3); o += n * 12;
+    const rgb = new Uint8Array(buf, o, n * 3); o += n * 3;
+    const hag = new Float32Array(buf.slice(o, o + n * 4)); o += n * 4;
+    const clase = new Uint8Array(buf, o, n); o += n;
+    const inten = new Uint8Array(buf, o, n);
+    this.datos = { n, xyz, rgb, hag, clase, inten, meta };
+    if (this.nube) { this.grupoExa.remove(this.nube); this.nube.geometry.dispose(); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(n * 3), 3, true));
+    g.computeBoundingSphere(); g.computeBoundingBox();
+    this.nube = new THREE.Points(g, new THREE.PointsMaterial({ size: 2, vertexColors: true, sizeAttenuation: false }));
+    this.grupoExa.add(this.nube);
+    if (!this._encuadrado) this.encuadrar();
+  }
+
+  colorear(modo) {
+    if (!this.datos) return;
+    const { n, xyz, rgb, hag, clase, inten, meta } = this.datos;
+    const c = this.nube.geometry.getAttribute('color').array;
+    const zmin = meta.zmin - meta.origen[2], zmax = meta.zmax - meta.origen[2], dz = Math.max(zmax - zmin, 1e-3);
+    for (let i = 0; i < n; i++) {
+      let r, gg, b;
+      if (modo === 'rgb' && meta.rgb) { r = rgb[3 * i]; gg = rgb[3 * i + 1]; b = rgb[3 * i + 2]; }
+      else if (modo === 'hag' && meta.hag) { [r, gg, b] = rampa(hag[i] / 30, TURBO); }
+      else if (modo === 'obs' && meta.hag) {
+        if (hag[i] > 4) { r = 255; gg = 0; b = 255; } else { const k = meta.rgb ? 0.5 : 0; r = meta.rgb ? rgb[3 * i] * k : 110; gg = meta.rgb ? rgb[3 * i + 1] * k : 110; b = meta.rgb ? rgb[3 * i + 2] * k : 110; }
+      } else if (modo === 'clase') {
+        let cl = clase[i]; if ((cl === 0 || cl === 1) && meta.hag && Math.abs(hag[i]) < 0.25) cl = 2;
+        [r, gg, b] = COL_CLASE[cl] || [200, 200, 200];
+      } else if (modo === 'int' && meta.intensidad) { r = gg = b = inten[i]; }
+      else { [r, gg, b] = rampa((xyz[3 * i + 2] - zmin) / dz, TERRENO); }
+      c[3 * i] = r; c[3 * i + 1] = gg; c[3 * i + 2] = b;
+    }
+    this.nube.geometry.getAttribute('color').needsUpdate = true;
+  }
+
+  tamPunto(t) { if (this.nube) this.nube.material.size = t; }
+  verNube(v) { if (this.nube) this.nube.visible = v; }
+
+  encuadrar() {
+    const obj = this.nube || this.sup;
+    if (!obj) return;
+    const caja = new THREE.Box3().setFromObject(obj);
+    const c = caja.getCenter(new THREE.Vector3()), t = caja.getSize(new THREE.Vector3());
+    const d = Math.max(t.x, t.y) * 0.9 + 20;
+    this.ctrl.target.copy(c);
+    this.cam.position.set(c.x - d * 0.55, c.y - d * 0.75, c.z + d * 0.6);
+    this.cam.near = Math.max(0.1, d / 5000); this.cam.far = d * 30; this.cam.updateProjectionMatrix();
+    this.ray.params.Points.threshold = Math.max(0.15, d / 1500);
+    this._encuadrado = true;
+  }
+
+  // ------------------------------------------------ superficie
+  async cargarSuperficie(m, orto, origen) {
+    if (this.sup) { this.grupoExa.remove(this.sup); this.sup.geometry.dispose(); this.sup.material.map?.dispose(); this.sup.material.dispose(); this.sup = null; }
+    if (!m) return;
+    const { filas, cols, x0, y0, paso, z } = m;
+    const pos = new Float32Array(filas * cols * 3), uv = new Float32Array(filas * cols * 2);
+    const oe = orto ? [orto.extent[0] - origen[0], orto.extent[1] - origen[0], orto.extent[2] - origen[1], orto.extent[3] - origen[1]] : null;
+    for (let f = 0; f < filas; f++) for (let c = 0; c < cols; c++) {
+      const i = f * cols + c, x = x0 + c * paso, y = y0 - f * paso;
+      pos[3 * i] = x; pos[3 * i + 1] = y; pos[3 * i + 2] = z[i] ?? 0;
+      if (oe) { uv[2 * i] = (x - oe[0]) / (oe[1] - oe[0]); uv[2 * i + 1] = (y - oe[2]) / (oe[3] - oe[2]); }
+    }
+    const idx = [];
+    for (let f = 0; f < filas - 1; f++) for (let c = 0; c < cols - 1; c++) {
+      const a = f * cols + c, b = a + 1, d = a + cols, e = d + 1;
+      if (z[a] === null || z[b] === null || z[d] === null || z[e] === null) continue;
+      idx.push(a, d, b, b, d, e);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setIndex(idx.length > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+    g.computeVertexNormals();
+    let mat;
+    if (orto) {
+      const tex = await new THREE.TextureLoader().loadAsync(`/api/orto/${orto.id}/imagen.webp?lado=4096`);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+      mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide, transparent: true, alphaTest: 0.5 });
+    } else {
+      // color por cota
+      const col = new Float32Array(filas * cols * 3);
+      let lo = Infinity, hi = -Infinity; for (const v of z) if (v !== null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      for (let i = 0; i < filas * cols; i++) { const [r, gg, b] = rampa(((z[i] ?? lo) - lo) / (hi - lo || 1), TERRENO); col[3 * i] = r / 255; col[3 * i + 1] = gg / 255; col[3 * i + 2] = b / 255; }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    }
+    this.sup = new THREE.Mesh(g, mat);
+    this.grupoExa.add(this.sup);
+    if (!this._encuadrado) this.encuadrar();
+  }
+
+  // ------------------------------------------------ grúas
+  gruas(detalle, origen, visible = true) {
+    if (this.gruasG) { this.grupoExa.remove(this.gruasG); this.gruasG.traverse(x => { x.geometry?.dispose(); x.material?.map?.dispose(); x.material?.dispose?.(); }); this.gruasG = null; }
+    if (!detalle || !detalle.length || !visible) return;
+    const G = new THREE.Group();
+    for (const d of detalle) {
+      const cx = d.x - origen[0], cy = d.y - origen[1], zb = d.cota_base - origen[2], zp = d.cota_pluma - origen[2];
+      const h = zp - zb + 4;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, h, 12), new THREE.MeshLambertMaterial({ color: 0xffc83d }));
+      mast.rotation.x = Math.PI / 2; mast.position.set(cx, cy, zb + h / 2); G.add(mast);
+      const n = d.sectores.length, pts = [], cols = [];
+      for (let i = 0; i <= n; i++) {
+        const a = ((i % n) - 0.5) * d.paso * Math.PI / 180;
+        pts.push(cx + Math.sin(a) * d.radio, cy + Math.cos(a) * d.radio, zp);
+        const c = new THREE.Color(COL_SECTOR[d.sectores[Math.min(i, n - 1)]]); cols.push(c.r, c.g, c.b);
+      }
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); lg.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+      G.add(new THREE.Line(lg, new THREE.LineBasicMaterial({ vertexColors: true })));
+      // disco translúcido del barrido de la pluma
+      const disco = new THREE.Mesh(new THREE.RingGeometry(1, d.radio, 96), new THREE.MeshBasicMaterial({ color: 0xffd24d, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }));
+      disco.position.set(cx, cy, zp); G.add(disco);
+      // pluma apuntando al primer azimut pedido (o al norte)
+      const az = ((d.az_desde ?? 0)) * Math.PI / 180;
+      const pl = new THREE.Mesh(new THREE.BoxGeometry(1.2, d.radio, 1.2), new THREE.MeshLambertMaterial({ color: 0xffc83d }));
+      pl.position.set(cx + Math.sin(az) * d.radio / 2, cy + Math.cos(az) * d.radio / 2, zp + 0.6); pl.rotation.z = -az; G.add(pl);
+      G.add(this._etiqueta(d.nombre, cx, cy, zp + 7));
+    }
+    this.gruasG = G; this.grupoExa.add(G);
+  }
+
+  _etiqueta(txt, x, y, z) {
+    const cv = document.createElement('canvas'), cx = cv.getContext('2d');
+    cx.font = '600 44px Segoe UI, sans-serif'; const w = cx.measureText(txt).width + 36;
+    cv.width = w; cv.height = 70; cx.font = '600 44px Segoe UI, sans-serif';
+    cx.fillStyle = '#ffd24d'; cx.beginPath(); cx.roundRect(0, 0, w, 70, 14); cx.fill();
+    cx.fillStyle = '#1b1406'; cx.fillText(txt, 18, 50);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, sizeAttenuation: false }));
+    s.scale.set(0.00045 * w, 0.00045 * 70, 1); s.position.set(x, y, z); s.renderOrder = 10;
+    return s;
+  }
+
+  _elegir(e) {
+    const r = this.rend.domElement.getBoundingClientRect();
+    const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.ray.setFromCamera(p, this.cam);
+    const objs = [this.nube, this.sup].filter(o => o && o.visible);
+    const hit = this.ray.intersectObjects(objs, false)[0];
+    if (!hit) return;
+    const k = this.grupoExa.scale.z;
+    const pt = hit.point.clone(); pt.z /= k;
+    this.cb.alElegir?.(pt, hit.index);
+  }
+
+  captura() { return this.rend.domElement.toDataURL('image/png'); }
+}

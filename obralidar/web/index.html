@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LMap LiDAR</title>
+<link rel="icon" href="lmap_logo.png">
+<link rel="stylesheet" href="vendor/ol.css">
+<link rel="stylesheet" href="estilos.css">
+<script src="vendor/ol.js"></script>
+<script src="vendor/proj4.js"></script>
+<script src="vendor/chart.umd.min.js"></script>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
+</head>
+<body>
+
+<!-- ======================= INICIO ======================= -->
+<div id="inicio">
+  <div class="ini-cont">
+    <div class="ini-logo">
+      <img src="lmap_logo.png" width="52" height="52" alt="" style="border-radius:12px">
+      <h1>LMap <b>LiDAR</b></h1>
+    </div>
+    <div class="ini-sub">LiDAR, ortofotos, volúmenes y grúas de tus obras</div>
+    <div class="ini-grid">
+      <div>
+        <div class="fila esp" style="margin-bottom:12px"><h2 style="margin:0;font-size:16px">Obras</h2>
+          <button class="btn chico" id="btAbrirCarpeta">Abrir obra desde carpeta…</button></div>
+        <div id="listaObras" class="tarjetas"></div>
+      </div>
+      <div>
+        <div class="caja">
+          <h2>Nueva obra</h2>
+          <div class="rejilla2">
+            <label>Nombre</label><input type="text" id="nNombre" placeholder="Puente El Chivo">
+            <label>Obra / cliente</label><input type="text" id="nObra" placeholder="opcional">
+            <label>Coordenadas</label>
+            <select id="nEpsg">
+              <option value="9377">MAGNA-SIRGAS Origen Nacional (9377)</option>
+              <option value="3116">MAGNA Colombia Bogotá (3116)</option>
+              <option value="3115">MAGNA Colombia Oeste (3115)</option>
+              <option value="3117">MAGNA Colombia Este Central (3117)</option>
+              <option value="3118">MAGNA Colombia Este (3118)</option>
+              <option value="3114">MAGNA Colombia Oeste Oeste (3114)</option>
+              <option value="">Automático (el del primer archivo)</option>
+              <option value="otro">Otro EPSG…</option>
+            </select>
+          </div>
+          <div style="margin-top:14px"><button class="btn prim" id="btCrear" style="width:100%;justify-content:center">Crear obra</button></div>
+        </div>
+        <div class="caja" style="margin-top:14px">
+          <h2>Cómo funciona</h2>
+          <div class="ayuda">Este PC es el <b>motor</b>: lee los archivos, procesa y guarda todo en la carpeta de la obra.
+            La interfaz se abre aquí o, con el modo red, desde cualquier PC de la oficina.<br><br>
+            <span id="infoRed" class="tenue"></span></div>
+          <div class="fila esp" style="margin-top:12px"><span class="tenue chico" id="verIni"></span><button class="btn chico" onclick="window.__ajustes()">Actualizaciones…</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= APP ======================= -->
+<div id="app" hidden>
+  <header>
+    <div class="logo" id="btInicio" title="Volver a las obras">
+      <img src="lmap_logo.png" width="28" height="28" alt="" style="border-radius:7px">
+      LMap <b>LiDAR</b></div>
+    <div class="sep"></div>
+    <div class="obra-nom" id="obraNom"></div>
+    <div class="sep"></div>
+    <span class="tenue">Vuelo</span>
+    <select id="selVuelo" style="min-width:210px"></select>
+    <div class="segm" id="segVista">
+      <button data-v="mapa" class="on">Mapa</button><button data-v="3d">3D</button><button data-v="perfil">Perfil</button>
+    </div>
+    <div class="espacio"></div>
+    <button class="btn chico prim" id="btAct" hidden onclick="window.__ajustes()"></button>
+    <div id="indTrab" title="Trabajos en segundo plano"><span class="tenue">Sin trabajos</span></div>
+  </header>
+
+  <nav id="rail"></nav>
+  <aside id="panel"><div class="pan-cab"><h2 id="panTit"></h2><button class="btn icono chico" id="btCerrarPanel" title="Ocultar panel">✕</button></div>
+    <div class="pan-cuerpo" id="panCuerpo"></div></aside>
+
+  <main>
+    <div class="vista" id="mapa"></div>
+    <div class="flot" id="herr"></div>
+    <div class="flot" id="capas">
+      <h4>Capas</h4>
+      <div class="rejilla2">
+        <label>Fondo</label><select id="selFondo"><option value="sat">Satelital</option><option value="osm">Calles</option><option value="no">Ninguno</option></select>
+        <label>Ortofoto</label><select id="selOrto"></select>
+        <label>Modelo</label><select id="selModelo">
+          <option value="">— ninguno —</option><option value="cota_dsm">Cota superficie (DSM)</option>
+          <option value="cota_dtm">Cota terreno (DTM)</option><option value="objetos">Altura de objetos</option>
+          <option value="pendiente">Pendiente</option><option value="diferencia">Diferencia entre vuelos</option></select>
+        <label>Opacidad</label><input type="range" id="opModelo" min="0" max="1" step="0.05" value="0.85">
+      </div>
+      <div class="fila" style="margin-top:8px;gap:12px;flex-wrap:wrap">
+        <label class="ck"><input type="checkbox" id="ckRes" checked>Medidas</label>
+        <label class="ck"><input type="checkbox" id="ckGruas" checked>Grúas</label>
+        <label class="ck"><input type="checkbox" id="ckFotos" checked>Fotos</label>
+      </div>
+    </div>
+    <div class="flot" id="leyenda" hidden></div>
+    <div class="flot mono" id="coords">—</div>
+    <div class="flot" id="ayudaHerr" hidden></div>
+
+    <div class="vista" id="vista3d" hidden></div>
+    <div class="flot" id="hud3d" hidden>
+      <div class="rejilla2">
+        <label>Color</label><select id="col3d">
+          <option value="rgb">Color real</option><option value="cota">Cota</option><option value="hag">Altura sobre terreno</option>
+          <option value="obs">Obstáculos &gt; 4 m</option><option value="clase">Clase</option><option value="int">Intensidad</option></select>
+        <label>Punto</label><input type="range" id="tam3d" min="1" max="6" step="0.5" value="2">
+        <label>Puntos</label><select id="max3d"><option value="500000">0,5 M</option><option value="1500000" selected>1,5 M</option>
+          <option value="3000000">3 M</option><option value="6000000">6 M</option></select>
+        <label>Exagerar Z</label><input type="range" id="exa3d" min="1" max="3" step="0.25" value="1">
+      </div>
+      <div class="fila" style="margin-top:8px;gap:12px;flex-wrap:wrap">
+        <label class="ck"><input type="checkbox" id="ckNube3d" checked>Nube</label>
+        <label class="ck"><input type="checkbox" id="ckSup3d">Terreno + orto</label>
+        <label class="ck"><input type="checkbox" id="ckGruas3d" checked>Grúas</label>
+      </div>
+      <div class="chico tenue" style="margin-top:8px">Arrastrar: girar · Der.: mover · Rueda: zoom · Doble clic: coordenadas</div>
+    </div>
+    <div class="flot mono" id="info3d" hidden></div>
+
+    <div class="vista" id="vistaPerfil" hidden>
+      <div class="fila esp"><div><b id="perfTit">Perfil</b> <span class="tenue chico" id="perfSub"></span></div>
+        <div class="fila"><button class="btn chico" id="btPerfCsv">Exportar CSV</button><button class="btn chico" id="btPerfPng">Guardar imagen</button></div></div>
+      <div class="lienzo"><canvas id="cvPerfil"></canvas></div>
+    </div>
+  </main>
+</div>
+
+<div class="flot" id="cajonTrab" hidden></div>
+<div id="avisos"></div>
+<div id="modales"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

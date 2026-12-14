@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+demo/
+*.las
+*.laz
+*.tif
+*.tiff
+/pruebas/*.jpg
+diagnostico.txt
