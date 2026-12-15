@@ -2,7 +2,7 @@
 /* global ol, proj4 */
 
 const COL_SECTOR = { 0: 'rgba(51,217,115,.80)', 1: 'rgba(242,140,26,.85)', 2: 'rgba(255,40,40,.85)', 3: 'rgba(115,120,128,.75)' };
-const COL_RES = { volumen: '#ff8a2a', area: '#25b7e6', distancia: '#25b7e6', perfil: '#d65cff', polilinea3d: '#39d98a' };
+const COL_RES = { volumen: '#ff8a2a', area: '#25b7e6', distancia: '#25b7e6', perfil: '#d65cff', polilinea3d: '#39d98a', etiqueta: '#e8b018' };
 
 function hash(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0; return (h >>> 0).toString(36); }
 
@@ -34,7 +34,7 @@ export class Mapa {
       view: new ol.View({ center: [0, 0], zoom: 2 }),
     });
     this.mapa.on('pointermove', (e) => { if (!e.dragging) this.cb.alMover?.(e.coordinate); });
-    this.mapa.on('singleclick', (e) => { if (this.herr === 'info') this.cb.alInfo?.(e.coordinate); });
+    this.mapa.on('singleclick', (e) => { if (this.herr === 'info') this.cb.alInfo?.(e.coordinate); else if (this.herr === 'etiqueta') this.cb.alEtiqueta?.(e.coordinate); });
     // mover grúas arrastrando el mástil
     this.trasladar = new ol.interaction.Translate({ layers: [this.capaMastiles] });
     this.trasladar.on('translateend', (e) => e.features.forEach(f => { const [x, y] = f.getGeometry().getCoordinates(); this.cb.alMoverGrua?.(f.get('id'), x, y); }));
@@ -109,16 +109,21 @@ export class Mapa {
   resultados(lista, vueloActivo) {
     this.srcRes.clear();
     for (const r of lista) {
-      if (!r.geometria || !['volumen', 'area', 'distancia', 'perfil', 'polilinea3d'].includes(r.tipo)) continue;
+      if (!r.geometria || !['volumen', 'area', 'distancia', 'perfil', 'polilinea3d', 'etiqueta'].includes(r.tipo)) continue;
       if (r.vuelo && vueloActivo && r.vuelo !== vueloActivo && r.tipo !== 'distancia' && r.tipo !== 'area') continue;
       const g = r.geometria;
-      const geom = (r.tipo === 'volumen' || r.tipo === 'area') ? new ol.geom.Polygon([[...g, g[0]]]) : new ol.geom.LineString(g);
-      this.srcRes.addFeature(new ol.Feature({ geometry: geom, tipo: r.tipo, etiqueta: r.etiqueta || r.titulo, id: r.id }));
+      const geom = r.tipo === 'etiqueta' ? new ol.geom.Point(g[0]) : (r.tipo === 'volumen' || r.tipo === 'area') ? new ol.geom.Polygon([[...g, g[0]]]) : new ol.geom.LineString(g);
+      const et = r.tipo === 'etiqueta' && r.xyz ? `P${r.numero || ''}\nN ${r.xyz[1].toFixed(3)}\nE ${r.xyz[0].toFixed(3)}${r.xyz[2] != null ? `\nZ ${r.xyz[2].toFixed(3)}` : ''}` : (r.etiqueta || r.titulo);
+      this.srcRes.addFeature(new ol.Feature({ geometry: geom, tipo: r.tipo, etiqueta: et, id: r.id }));
     }
   }
 
   _estiloRes(f) {
     const col = COL_RES[f.get('tipo')] || '#25b7e6';
+    if (f.get('tipo') === 'etiqueta') return [new ol.style.Style({
+      image: new ol.style.Circle({ radius: 5, fill: new ol.style.Fill({ color: col }), stroke: new ol.style.Stroke({ color: '#111', width: 1.5 }) }),
+      text: new ol.style.Text({ text: f.get('etiqueta'), font: '600 11.5px Consolas, monospace', fill: new ol.style.Fill({ color: '#111' }), textAlign: 'left',
+        backgroundFill: new ol.style.Fill({ color: 'rgba(255,214,77,0.93)' }), padding: [3, 6, 3, 6], offsetX: 10, offsetY: -30 }) })];
     const pol = f.getGeometry().getType() === 'Polygon';
     return [new ol.style.Style({
       stroke: new ol.style.Stroke({ color: col, width: 2.2, lineDash: f.get('tipo') === 'perfil' ? [8, 5] : undefined }),
@@ -213,8 +218,8 @@ export class Mapa {
   herramienta(tipo) {
     this.cancelar();
     this.herr = tipo;
-    this.dobleClic?.setActive(!tipo || tipo === 'info' || tipo === 'mano');
-    if (!tipo || tipo === 'info' || tipo === 'mano') { this.el.style.cursor = tipo === 'info' ? 'help' : ''; return; }
+    this.dobleClic?.setActive(!tipo || tipo === 'info' || tipo === 'mano' || tipo === 'etiqueta');
+    if (!tipo || tipo === 'info' || tipo === 'mano' || tipo === 'etiqueta') { this.el.style.cursor = tipo === 'info' ? 'help' : tipo === 'etiqueta' ? 'crosshair' : ''; return; }
     const tipoGeom = { distancia: 'LineString', perfil: 'LineString', polilinea3d: 'LineString', area: 'Polygon', poligono: 'Polygon', editar: 'Polygon', grua: 'Point' }[tipo];
     const col = tipo === 'editar' ? '#f0c419' : tipo === 'poligono' ? '#ff8a2a' : tipo === 'perfil' ? '#d65cff' : tipo === 'polilinea3d' ? '#39d98a' : '#25b7e6';
     this.dibujo = new ol.interaction.Draw({

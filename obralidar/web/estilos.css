@@ -140,7 +140,16 @@ main{position:relative;overflow:hidden;background:#0b0e13}
 .ol-scale-line{left:auto!important;right:300px!important;bottom:12px!important;background:rgba(22,27,35,.8)!important;border-radius:6px}
 .ol-attribution{font-size:10px}
 
-#hud3d{left:12px;top:12px;padding:12px;width:250px}
+#hud3d{left:12px;top:12px;padding:10px 12px;width:290px;max-height:calc(100% - 24px);overflow:auto;box-sizing:border-box}
+#hud3d.plegado{width:auto}
+#hud3d .rejilla2{grid-template-columns:86px minmax(0,1fr)}
+#hud3d .rejilla2>*{min-width:0}
+#hud3d input[type=range],#hud3d select{width:100%;min-width:0;box-sizing:border-box}
+#hud3d .herr3d{display:flex;gap:4px;margin:8px 0}
+#hud3d .herr3d button{flex:1;background:var(--capa2);border:1px solid var(--borde2);border-radius:8px;padding:5px 0;font-size:15px;cursor:pointer;color:inherit}
+#hud3d .herr3d button.on{background:var(--acento);border-color:var(--acento)}
+#hud3d .sec3d{margin-top:10px;padding-top:8px;border-top:1px solid var(--borde2)}
+#hud3d .sec3d h4{margin:0 0 6px;font-size:12.5px;font-weight:600}
 #info3d{left:12px;bottom:12px;padding:6px 10px;font-size:12px}
 #vistaPerfil{padding:16px;display:flex;flex-direction:column;gap:10px;background:var(--fondo)}
 #vistaPerfil .lienzo{flex:1;position:relative;background:var(--capa);border:1px solid var(--borde);border-radius:12px;padding:10px}

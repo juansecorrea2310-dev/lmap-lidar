@@ -664,10 +664,49 @@ def quiebres(vid: str, angulo: float = 12.0, suave: float = 0.0):
 
 # =========================================================================== análisis
 def _coords(c, minimo):
-    a = [(float(x), float(y)) for x, y in c]
+    a = [(float(q[0]), float(q[1])) for q in c]
     if len(a) < minimo:
         raise HTTPException(400, f"Se necesitan al menos {minimo} puntos")
     return a
+
+
+@app.post("/api/etiqueta")
+def etiqueta(x: float = Body(...), y: float = Body(...), z: float | None = Body(None), vuelo: str = Body("")):
+    """Etiqueta de coordenadas y cota en un punto (desde la planta o desde el 3D)."""
+    p = P()
+    datos = {"Este (m)": float(x), "Norte (m)": float(y)}
+    zs = {}
+    if vuelo in p.vuelos:
+        for t in ("dtm", "dsm"):
+            r = p.rejilla(vuelo, t)
+            if r is not None:
+                v = float(r.muestrear(np.array([x]), np.array([y]))[0])
+                if np.isfinite(v):
+                    zs[t] = v
+    if z is not None:
+        datos["Cota del punto (m)"] = float(z)
+    if "dsm" in zs:
+        datos["Cota superficie DSM (m)"] = zs["dsm"]
+    if "dtm" in zs:
+        datos["Cota terreno DTM (m)"] = zs["dtm"]
+    zz = z if z is not None else zs.get("dtm", zs.get("dsm"))
+    n = sum(1 for r in p.resultados if r["tipo"] == "etiqueta") + 1
+    et = f"P{n}  N {y:,.3f}  E {x:,.3f}" .replace(",", " ") + (f"  Z {zz:.3f}" if zz is not None else "")
+    return p.agregar_resultado("etiqueta", et, datos, [[float(x), float(y)]], vuelo or None,
+                               {"etiqueta": et, "xyz": [float(x), float(y), None if zz is None else float(zz)], "numero": n})
+
+
+@app.post("/api/medir3d")
+def medir3d(a: list = Body(...), b: list = Body(...), vuelo: str = Body("")):
+    """Distancia entre dos puntos tocados en el 3D (con su cota real)."""
+    p = P()
+    (x1, y1, z1), (x2, y2, z2) = [list(map(float, q[:3])) for q in (a, b)]
+    dh = math.hypot(x2 - x1, y2 - y1); dz = z2 - z1; d3 = math.hypot(dh, dz)
+    datos = {"Distancia inclinada (m)": d3, "Distancia horizontal (m)": dh, "Desnivel (m)": dz,
+             "Pendiente (%)": (dz / dh * 100) if dh > 0 else 0.0}
+    et = f"{d3:.2f} m · Δz {dz:+.2f}"
+    return p.agregar_resultado("distancia", f"Distancia 3D {d3:.2f} m", datos, [[x1, y1], [x2, y2]], vuelo or None,
+                               {"etiqueta": et, "xyz": [[x1, y1, z1], [x2, y2, z2]]})
 
 
 @app.post("/api/medir")
@@ -705,12 +744,25 @@ def polilinea3d(coords: list = Body(...), vuelo: str = Body(...), modo: str = Bo
     """Polilínea 3D sobre el levantamiento (borde de vía, pie/corona de talud, cuneta…) para Civil 3D."""
     from .. import civil
     p = P(); v = _vuelo(vuelo)
-    c = _coords(coords, 2)
     dtm, dsm = p.rejilla(vuelo, "dtm"), p.rejilla(vuelo, "dsm")
-    if dtm is None and dsm is None:
-        raise HTTPException(400, "El vuelo no tiene superficie")
-    xy = civil.densificar(c + (c[:1] if cerrada else []), densificar)
-    z = civil.cotas(xy, dtm, dsm, modo, radio)
+    if modo == "clic":   # cota de los puntos tocados en el 3D; entre ellos, interpolada en línea recta
+        c3 = [[float(q[0]), float(q[1]), float(q[2])] for q in coords if len(q) >= 3 and q[2] is not None]
+        if len(c3) < 2:
+            raise HTTPException(400, "Hacen falta al menos 2 puntos con cota")
+        if cerrada:
+            c3 = c3 + c3[:1]
+        a = np.array(c3)
+        xy = civil.densificar([q[:2] for q in c3], densificar)
+        s_v = np.r_[0, np.cumsum(np.hypot(*np.diff(a[:, :2], axis=0).T))]
+        s_d = np.r_[0, np.cumsum(np.hypot(*np.diff(np.asarray(xy), axis=0).T))]
+        z = np.interp(s_d, s_v, a[:, 2])
+        xy = np.asarray(xy)
+    else:
+        c = _coords(coords, 2)
+        if dtm is None and dsm is None:
+            raise HTTPException(400, "El vuelo no tiene superficie")
+        xy = civil.densificar(c + (c[:1] if cerrada else []), densificar)
+        z = civil.cotas(xy, dtm, dsm, modo, radio)
     if not np.isfinite(z).any():
         raise HTTPException(400, "La línea está fuera del levantamiento")
     xyz = [[float(a), float(b), (float(cz) if np.isfinite(cz) else None)] for (a, b), cz in zip(xy, z)]
@@ -719,7 +771,7 @@ def polilinea3d(coords: list = Body(...), vuelo: str = Body(...), modo: str = Bo
     ok = np.isfinite(z)
     L3 = float(np.sqrt((np.diff(xy[ok], axis=0) ** 2).sum(1) + np.diff(z[ok]) ** 2).sum()) if ok.sum() > 1 else L2
     capa = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (capa or "LINEA_3D").upper())[:40]
-    nombres = {"dtm": "terreno", "dsm": "superficie", "alto": f"punto alto ({radio:g} m)", "bajo": f"punto bajo ({radio:g} m)"}
+    nombres = {"clic": "puntos tocados en el 3D", "dtm": "terreno", "dsm": "superficie", "alto": f"punto alto ({radio:g} m)", "bajo": f"punto bajo ({radio:g} m)"}
     datos = {"Capa": capa, "Cota desde": nombres.get(modo, modo), "Vértices": len(xyz), "Longitud 2D (m)": L2,
              "Longitud 3D (m)": L3, "Cota mín. (m)": float(zz.min()), "Cota máx. (m)": float(zz.max()),
              "Pendiente media (%)": float((zz[-1] - zz[0]) / L2 * 100) if L2 > 0 else 0.0}
@@ -739,14 +791,16 @@ def exportar_civil(vuelo: str = "", formato: str = "dxf", paso: float = 1.0, con
     p = P()
     nom = _seguro(p.vuelos[vuelo]["nombre"]) if vuelo in p.vuelos else "obra"
     polis = _polis3d(p, vuelo)
-    if formato in ("dxf", "csv") and not polis:
-        raise HTTPException(400, "Todavía no hay polilíneas 3D: dibújalas con la herramienta Polilínea 3D (L)")
+    etq = [{"nombre": f"P{r.get('numero', i + 1)}", "xyz": r["xyz"]} for i, r in enumerate(
+        r for r in p.resultados if r["tipo"] == "etiqueta" and (not vuelo or r.get("vuelo") in (vuelo, None)))]
+    if formato in ("dxf", "csv") and not polis and not etq:
+        raise HTTPException(400, "Todavía no hay polilíneas 3D ni etiquetas: dibújalas con Polilínea 3D (L) o Etiqueta (E)")
     if formato == "dxf":
         ruta = p.exportes / f"{nom}_polilineas3d.dxf"
-        civil.dxf_polilineas(ruta, polis)
+        civil.dxf_polilineas(ruta, polis, etq)
     elif formato == "csv":
         ruta = p.exportes / f"{nom}_puntos_PNEZD.csv"
-        civil.csv_pnezd(ruta, polis)
+        civil.csv_pnezd(ruta, polis, etq)
     elif formato == "landxml":
         v = _vuelo(vuelo)
         rej = p.rejilla(vuelo, "dtm")

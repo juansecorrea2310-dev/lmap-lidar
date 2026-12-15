@@ -35,8 +35,9 @@ export class Vista3D {
     this.grupoExa = new THREE.Group(); this.escena.add(this.grupoExa);
     this.nube = null; this.datos = null; this.sup = null; this.gruasG = null;
     this.ray = new THREE.Raycaster(); this.ray.params.Points.threshold = 0.4;
-    this.rend.domElement.addEventListener('dblclick', (e) => { if (!this.selModo) this._elegir(e); });
+    this.rend.domElement.addEventListener('dblclick', (e) => { if (!this.selModo && !this.herr3d) this._elegir(e); });
     this._prepararSeleccion();
+    this._prepararHerr3d();
     new ResizeObserver(() => this._tam()).observe(el);
     this._tam();
     const bucle = () => { requestAnimationFrame(bucle); if (this.el.offsetParent !== null) { this.ctrl.update(); this.rend.render(this.escena, this.cam); } };
@@ -116,8 +117,9 @@ export class Vista3D {
       g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill(); g.stroke();
     };
     de.addEventListener('pointerdown', (e) => {
-      if (!this.selModo || e.button !== 0) return;
-      e.preventDefault(); e.stopPropagation(); de.setPointerCapture(e.pointerId);
+      // en selección: clic izquierdo dibuja; rueda (zoom), clic derecho (mover) y Alt + izquierdo (girar) siguen moviendo la cámara
+      if (!this.selModo || e.button !== 0 || e.altKey) return;
+      e.preventDefault(); e.stopImmediatePropagation(); de.setPointerCapture(e.pointerId);
       pts = [xy(e)]; dibujar();
     }, true);
     de.addEventListener('pointermove', (e) => {
@@ -140,9 +142,96 @@ export class Vista3D {
     }, true);
   }
 
+  // ------------------------------------------------ herramientas 3D: medir, etiqueta, polilínea, zona
+  _prepararHerr3d() {
+    const de = this.rend.domElement;
+    this.herr3d = null; this.tmpPts = [];
+    this.tmpG = new THREE.Group(); this.grupoExa.add(this.tmpG);
+    this.extrasG = new THREE.Group(); this.grupoExa.add(this.extrasG);
+    let ab = null;
+    de.addEventListener('pointerdown', (e) => { if (this.herr3d && e.button === 0) ab = [e.clientX, e.clientY]; });
+    de.addEventListener('pointerup', (e) => {
+      if (!this.herr3d || !ab || e.button !== 0) return;
+      const mov = Math.hypot(e.clientX - ab[0], e.clientY - ab[1]); ab = null;
+      if (mov > 5) return;                       // fue un arrastre para girar
+      const p = this._tocar(e); if (!p) return;
+      this.tmpPts.push(p); this._pintarTmp();
+      this.cb.alClic3d?.(this.herr3d, p, this.tmpPts);
+    });
+    de.addEventListener('dblclick', () => {
+      if (!['poli', 'zona'].includes(this.herr3d)) return;
+      const P = this.tmpPts;   // el doble clic ya sumó dos veces el mismo punto
+      while (P.length > 1 && P[P.length - 1].distanceTo(P[P.length - 2]) < 0.05) P.pop();
+      this.terminarTmp();
+    });
+  }
+
+  herramienta3d(h) { this.herr3d = h; this.tmpPts = []; this._pintarTmp(); this.rend.domElement.style.cursor = h ? 'crosshair' : ''; }
+  quitarUltimo() { this.tmpPts.pop(); this._pintarTmp(); }
+  terminarTmp() {
+    const pts = this.tmpPts.slice(); const h = this.herr3d;
+    this.tmpPts = []; this._pintarTmp();
+    if (pts.length) this.cb.alTerminar3d?.(h, pts);
+  }
+
+  _tocar(e) {
+    const r = this.rend.domElement.getBoundingClientRect();
+    const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.ray.setFromCamera(p, this.cam);
+    const objs = [this.sup, this.nube].filter(o => o && o.visible);
+    const hit = this.ray.intersectObjects(objs, false)[0];
+    if (!hit) return null;
+    const pt = hit.point.clone(); pt.z /= this.grupoExa.scale.z;
+    return pt;
+  }
+
+  _linea(pts, color, ancho = 1) {
+    const g = new THREE.BufferGeometry().setFromPoints(pts);
+    const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color, depthTest: false, linewidth: ancho }));
+    l.renderOrder = 9; return l;
+  }
+
+  _marcas(pts, color, tam = 9) {
+    const g = new THREE.BufferGeometry().setFromPoints(pts);
+    const m = new THREE.Points(g, new THREE.PointsMaterial({ color, size: tam, sizeAttenuation: false, depthTest: false }));
+    m.renderOrder = 10; return m;
+  }
+
+  _vaciar(G) { while (G.children.length) { const o = G.children.pop(); o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); } }
+
+  _pintarTmp() {
+    this._vaciar(this.tmpG);
+    const P = this.tmpPts; if (!P.length) return;
+    const col = { medir: 0x25b7e6, etiqueta: 0xffd24d, poli: 0x39d98a, zona: 0xf0c419 }[this.herr3d] || 0xffffff;
+    this.tmpG.add(this._marcas(P, col));
+    if (P.length > 1) this.tmpG.add(this._linea(this.herr3d === 'zona' && P.length > 2 ? [...P, P[0]] : P, col));
+  }
+
+  // resultados guardados (etiquetas, polilíneas 3D, distancias 3D) dibujados en el 3D
+  extras(lista, origen) {
+    this._vaciar(this.extrasG);
+    if (!lista || !origen) return;
+    const V = (q) => new THREE.Vector3(q[0] - origen[0], q[1] - origen[1], (q[2] ?? origen[2]) - origen[2]);
+    for (const r of lista) {
+      if (r.tipo === 'etiqueta' && r.xyz && r.xyz[2] != null) {
+        const p = V(r.xyz);
+        this.extrasG.add(this._marcas([p], 0xffd24d, 10));
+        this.extrasG.add(this._etiqueta(`P${r.numero || ''}  N ${r.xyz[1].toFixed(3)}  E ${r.xyz[0].toFixed(3)}  Z ${r.xyz[2].toFixed(3)}`, p.x, p.y, p.z + 1.5));
+      } else if (r.tipo === 'polilinea3d' && r.xyz) {
+        const P = r.xyz.filter(q => q[2] != null).map(V); if (P.length < 2) continue;
+        this.extrasG.add(this._linea(P, 0x39d98a)); this.extrasG.add(this._marcas(P, 0x39d98a, 4));
+      } else if (r.tipo === 'distancia' && Array.isArray(r.xyz) && Array.isArray(r.xyz[0])) {
+        const P = r.xyz.map(V);
+        this.extrasG.add(this._linea(P, 0x25b7e6)); this.extrasG.add(this._marcas(P, 0x25b7e6, 8));
+        const m = P[0].clone().add(P[1]).multiplyScalar(0.5);
+        this.extrasG.add(this._etiqueta(r.etiqueta || r.titulo, m.x, m.y, m.z + 1.5));
+      }
+    }
+  }
+
   modoSeleccion(modo, accion) {   // modo: null | 'lazo' | 'rect'
     this.selModo = modo; this.selAccion = accion;
-    this.ctrl.enabled = !modo;
+    this.ctrl.enabled = true;
     this.rend.domElement.style.cursor = modo ? 'crosshair' : '';
   }
 

@@ -138,9 +138,30 @@ const ultimo = (l) => l.length ? l[l.length - 1] : null;
 const vuelo = () => E.estado?.vuelos.find(v => v.id === E.vueloId);
 const orto = () => E.estado?.ortos.find(o => o.id === E.ortoId);
 
+function extras3d() {
+  if (!E.tres || !E.estado) return;
+  E.tres.extras(E.estado.resultados.filter(r => ['etiqueta', 'polilinea3d', 'distancia'].includes(r.tipo) && (!r.vuelo || r.vuelo === E.vueloId)), E.estado.meta.origen);
+}
+async function zonaDesde3d(c) {
+  const v = vuelo(); if (!v?.tiene_dtm) return aviso('Primero calcula el terreno (DTM) de este vuelo', 'error');
+  const o = leerPref('editarDtm', { accion: 'rellenar', nivel: 2, cota: '', delta: 0.5, transicion: 0 });
+  const r = await modal({ titulo: 'Editar el terreno en esta zona', ancho: 440, cuerpo: `<div class="rejilla2">
+      <label>Herramienta</label><select data-c="accion">${sel(ACC_ED, o.accion)}</select>
+      <label>Cota (aplanar)</label><input type="number" data-c="cota" value="${esc(o.cota)}" step="0.01" placeholder="promedio de la zona">
+      <label>Subir/bajar (m)</label><input type="number" data-c="delta" value="${o.delta}" step="0.1">
+      <label>Suavizar (1–6)</label><input type="number" data-c="nivel" value="${o.nivel}" min="1" max="6" step="1">
+      <label>Transición (m)</label><input type="number" data-c="transicion" value="${o.transicion}" min="0" step="0.5"></div>
+      <div class="ayuda" style="margin-top:8px">Solo se usa el dato de la herramienta elegida. Puedes deshacer en Terreno → Editar terreno.</div>`,
+    botones: [{ texto: 'Cancelar' }, { texto: 'Aplicar', clase: 'prim', valor: (cu) => { const q = {}; $$('[data-c]', cu).forEach(i => q[i.dataset.c] = i.type === 'number' && i.dataset.c !== 'cota' ? Number(i.value) : i.value); return q; } }] });
+  if (!r || r === 'Cancelar') return;
+  guardarPref('editarDtm', r);
+  await aplicarEdicion(r, c.map(q => [q[0], q[1]]), v.id);
+}
+
 async function refrescar() {
   if (!E.estado) return;
   E.estado = await get('/api/proyecto');
+  extras3d();
   if (!vuelo()) E.vueloId = ultimo(E.estado.vuelos)?.id || null;
   if (E.ortoId && !orto()) E.ortoId = ultimo(E.estado.ortos)?.id || null;
   sincronizar();
@@ -234,6 +255,12 @@ function crearMapa() {
         aviso(`<b>X</b> ${num(c[0], 3)} &nbsp; <b>Y</b> ${num(c[1], 3)}<br>${q.dsm !== undefined ? `Superficie ${num(q.dsm, 3)} m<br>` : ''}${q.dtm !== undefined ? `Terreno ${num(q.dtm, 3)} m<br>` : ''}${q.altura !== undefined ? `Altura objeto ${num(q.altura, 2)} m` : ''}`, '', 9000);
       } catch (e) { fallo(e); }
     },
+    alEtiqueta: async (c) => {
+      try {
+        const r = await post('/api/etiqueta', { x: c[0], y: c[1], vuelo: E.vueloId || '' });
+        await refrescar(); aviso(`<b>${esc(r.titulo)}</b>`, 'ok', 6000);
+      } catch (e) { fallo(e); }
+    },
     alDibujar: dibujado,
     alMoverGrua: async (id, x, y) => {
       const g = E.estado.gruas.find(g => g.id === id); if (!g) return;
@@ -241,7 +268,7 @@ function crearMapa() {
     },
   });
   // paleta de herramientas
-  const herr = [['mano', 'Navegar (Esc)'], ['info', 'Consultar cota (I)'], null, ['distancia', 'Distancia (D)'], ['area', 'Área (A)'], ['perfil', 'Perfil / corte (P)'], ['polilinea3d', 'Polilínea 3D para Civil 3D (L)'],
+  const herr = [['mano', 'Navegar (Esc)'], ['info', 'Consultar cota (I)'], ['etiqueta', 'Etiqueta de coordenadas y cota (E)'], null, ['distancia', 'Distancia (D)'], ['area', 'Área (A)'], ['perfil', 'Perfil / corte (P)'], ['polilinea3d', 'Polilínea 3D para Civil 3D (L)'],
     ['poligono', 'Volumen (V)'], ['grua', 'Colocar grúa (G)'], null, ['encuadrar', 'Ver toda la obra'], ['camara', 'Guardar imagen de la vista (PNG georreferenciado)'], ['exportar', 'Exportar ortofoto (GeoTIFF, JPG, KMZ)']];
   const ph = $('#herr');
   for (const x of herr) {
@@ -263,10 +290,17 @@ function crearMapa() {
   document.addEventListener('keydown', (e) => {
     if (e.target.matches('input,select,textarea') || $('#app').hidden) return;
     const k = e.key.toLowerCase();
+    if (E.vista === '3d' && E.tres) {
+      if (k === 'escape') { if (E.tres.tmpPts?.length) E.tres.herramienta3d(E.tres.herr3d); else E.herr3d?.('mano'); }
+      else if (k === 'backspace') { E.tres.quitarUltimo(); e.preventDefault(); }
+      else if (k === 'enter') E.tres.terminarTmp();
+      else if ({ m: 'medir', e: 'etiqueta', l: 'poli', z: 'zona' }[k]) E.herr3d?.({ m: 'medir', e: 'etiqueta', l: 'poli', z: 'zona' }[k]);
+      return;
+    }
     if (k === 'escape') herramienta('mano');
     else if (k === 'backspace') { mapa.deshacerPunto(); e.preventDefault(); }
     else if (k === 'enter') mapa.terminar();
-    else if (E.vista === 'mapa' && { d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', g: 'grua', i: 'info', l: 'polilinea3d' }[k]) herramienta({ d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', g: 'grua', i: 'info', l: 'polilinea3d' }[k]);
+    else if (E.vista === 'mapa' && { d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', g: 'grua', i: 'info', l: 'polilinea3d', e: 'etiqueta' }[k]) herramienta({ d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', g: 'grua', i: 'info', l: 'polilinea3d', e: 'etiqueta' }[k]);
   });
 }
 
@@ -274,6 +308,7 @@ const AYUDA = {
   distancia: 'Clic para agregar puntos · doble clic termina · Retroceso borra el último · Esc cancela',
   area: 'Dibuja el contorno · doble clic cierra · Esc cancela', perfil: 'Dibuja la línea del corte · doble clic termina',
   poligono: 'Dibuja el polígono del volumen · doble clic cierra (ajusta la base en la sección Volúmenes)',
+  etiqueta: 'Clic donde quieras la etiqueta con Norte, Este y cota · quedan guardadas y salen en el DXF y el PNEZD · Esc termina',
   polilinea3d: 'Clic en cada vértice (borde de vía, pie o corona de talud…) · doble clic termina · Retroceso borra el último · Esc cancela',
   editar: 'Dibuja la zona del terreno a editar · doble clic cierra · Esc cancela',
   grua: 'Haz clic donde va cada mástil · Esc para terminar · luego arrástralas para moverlas', info: 'Clic en el mapa para ver cotas',
@@ -343,18 +378,21 @@ async function dibujado(tipo, c) {
       aviso(`<b>${esc(r.titulo)}</b>${r.datos['Distancia inclinada (m)'] ? `<br>Inclinada ${num(r.datos['Distancia inclinada (m)'])} m · Δz ${num(r.datos['Desnivel entre extremos (m)'])} m` : ''}${r.datos['Perímetro (m)'] ? `<br>Perímetro ${num(r.datos['Perímetro (m)'])} m` : ''}`, 'ok', 7000);
       await refrescar();
     } else if (tipo === 'polilinea3d') {
+      const es3d = c[0] && c[0].length === 3;
       const o = leerPref('poli3d', { capa: 'BORDE_VIA', modo: 'dtm', densificar: 1, radio: 0.5 });
+      if (es3d) o.modo = leerPref('poli3dModo3d', 'clic');
       const capas = ['BORDE_VIA', 'EJE_VIA', 'PIE_TALUD', 'CORONA_TALUD', 'CUNETA', 'BORDE_TABLERO', 'MURO', 'ESTRUCTURA', 'QUIEBRE'];
       const r0 = await modal({ titulo: 'Polilínea 3D', ancho: 470, cuerpo: `<div class="rejilla2">
           <label>Capa</label><input type="text" data-c="capa" list="capas3d" value="${esc(o.capa)}"><datalist id="capas3d">${capas.map(x => `<option value="${x}">`).join('')}</datalist>
-          <label>Cota desde</label><select data-c="modo">${sel([['dtm', 'Terreno (DTM)'], ['dsm', 'Superficie (DSM: losas, tablero, techos)'], ['alto', 'Punto más alto cercano (corona, borde)'], ['bajo', 'Punto más bajo cercano (pie, cuneta)']], o.modo)}</select>
+          <label>Cota desde</label><select data-c="modo">${sel([...(es3d ? [['clic', 'Los puntos que tocaste en el 3D']] : []), ['dtm', 'Terreno (DTM)'], ['dsm', 'Superficie (DSM: losas, tablero, techos)'], ['alto', 'Punto más alto cercano (corona, borde)'], ['bajo', 'Punto más bajo cercano (pie, cuneta)']], o.modo)}</select>
           <label>Radio de búsqueda</label><div class="fila"><input type="number" data-c="radio" value="${o.radio}" step="0.1" min="0.1" style="width:80px"><span class="tenue">m (solo alto/bajo)</span></div>
           <label>Vértice cada</label><div class="fila"><input type="number" data-c="densificar" value="${o.densificar}" step="0.5" min="0" style="width:80px"><span class="tenue">m (0 = solo tus clics)</span></div>
           <label></label><label class="ck"><input type="checkbox" data-c="cerrada">Cerrada</label></div>
           <div class="ayuda" style="margin-top:8px">Con «vértice cada» la línea sigue el relieve entre tus clics, como una línea de quiebre real.</div>`,
         botones: [{ texto: 'Cancelar' }, { texto: 'Crear', clase: 'prim', valor: (cu) => { const r = {}; $$('[data-c]', cu).forEach(i => r[i.dataset.c] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Number(i.value) : i.value); return r; } }] });
       if (!r0 || r0 === 'Cancelar') return;
-      guardarPref('poli3d', { capa: r0.capa, modo: r0.modo, densificar: r0.densificar, radio: r0.radio });
+      if (es3d) guardarPref('poli3dModo3d', r0.modo);
+      guardarPref('poli3d', { capa: r0.capa, modo: r0.modo === 'clic' ? (o.modo === 'clic' ? 'dtm' : o.modo) : r0.modo, densificar: r0.densificar, radio: r0.radio });
       const r = await post('/api/polilinea3d', { coords: c, vuelo: E.vueloId, ...r0 });
       aviso(`<b>${esc(r.titulo)}</b><br>${r.datos['Vértices']} vértices · cotas ${num(r.datos['Cota mín. (m)'])}–${num(r.datos['Cota máx. (m)'])} m · 3D ${num(r.datos['Longitud 3D (m)'])} m`, 'ok', 7000);
       await refrescar();
@@ -418,6 +456,27 @@ async function cargar3D(forzar = false) {
         try { const r = await post(`/api/vuelo/${v.id}/seleccion`, sel); await refrescarEstado(); infoClsMan(`≈ ${num(r.puntos_aprox, 0)} puntos marcados`); }
         catch (e) { fallo(e); }
       },
+      alClic3d: async (h, p, pts) => {
+        const o = E.estado.meta.origen, R = (q) => [q.x + o[0], q.y + o[1], q.z + o[2]];
+        const info = (t) => { $('#info3d').hidden = false; $('#info3d').innerHTML = t; };
+        try {
+          if (h === 'medir' && pts.length === 2) {
+            const r = await post('/api/medir3d', { a: R(pts[0]), b: R(pts[1]), vuelo: E.vueloId || '' });
+            E.tres.herramienta3d('medir'); await refrescar();
+            const d = r.datos; info(`<b>${num(d['Distancia inclinada (m)'], 3)} m</b> inclinada · ${num(d['Distancia horizontal (m)'], 3)} m horizontal · Δz ${num(d['Desnivel (m)'], 3)} m · pendiente ${num(d['Pendiente (%)'], 1)} %`);
+          } else if (h === 'medir') info('Ahora el segundo punto…');
+          else if (h === 'etiqueta') {
+            const q = R(p); const r = await post('/api/etiqueta', { x: q[0], y: q[1], z: q[2], vuelo: E.vueloId || '' });
+            E.tres.herramienta3d('etiqueta'); await refrescar(); info(`<b>${esc(r.titulo)}</b>`);
+          } else info(`${pts.length} vértices · doble clic o Enter termina · Retroceso borra el último`);
+        } catch (e) { fallo(e); }
+      },
+      alTerminar3d: async (h, pts) => {
+        const o = E.estado.meta.origen, R = (q) => [q.x + o[0], q.y + o[1], q.z + o[2]];
+        if (h === 'poli') { if (pts.length < 2) return aviso('Hacen falta al menos 2 vértices'); await dibujado('polilinea3d', pts.map(R)); }
+        else if (h === 'zona') { if (pts.length < 3) return aviso('Hacen falta al menos 3 vértices'); await zonaDesde3d(pts.map(R)); }
+        $('#info3d').hidden = true;
+      },
       alElegir: (p, i) => {
         const o = E.estado.meta.origen; const d = E.tres.datos;
         $('#info3d').hidden = false;
@@ -437,12 +496,26 @@ async function cargar3D(forzar = false) {
     $('#suave3d').onchange = () => { guardarPref('suave3d', Number($('#suave3d').value)); cargar3D(true); };
     $('#ckGruas3d').onchange = () => E.tres.gruas(detalleGruas(), E.estado.meta.origen, $('#ckGruas3d').checked);
     const modoSel = (m) => {
-      const ya = E.tres.selModo === m; E.tres.modoSeleccion(ya ? null : m, $('#clsAcc3d').value);
+      const ya = E.tres.selModo === m;
+      if (!ya && E.tres.herr3d) { E.tres.herramienta3d(null); $$('#hud3d [data-h3]').forEach(b => b.classList.toggle('on', b.dataset.h3 === 'mano')); $('#ayuda3d').hidden = true; }
+      E.tres.modoSeleccion(ya ? null : m, $('#clsAcc3d').value);
       $('#btLazo3d').classList.toggle('prim', !ya && m === 'lazo'); $('#btRect3d').classList.toggle('prim', !ya && m === 'rect');
     };
     $('#btLazo3d').onclick = () => modoSel('lazo'); $('#btRect3d').onclick = () => modoSel('rect');
     $('#clsAcc3d').onchange = () => { if (E.tres.selModo) E.tres.modoSeleccion(E.tres.selModo, $('#clsAcc3d').value); };
-    $('#clsMan3d').ontoggle = () => { if (!$('#clsMan3d').open && E.tres.selModo) modoSel(E.tres.selModo); };
+    // herramientas 3D
+    const AY3 = { mano: '', medir: 'Clic en dos puntos de la nube o la superficie.', etiqueta: 'Clic donde quieras la etiqueta (N, E, cota).',
+      poli: 'Clic en cada vértice · doble clic o Enter termina · Retroceso borra el último.', zona: 'Clic alrededor de la zona · doble clic o Enter termina.' };
+    E.herr3d = (h) => {
+      if (E.tres.selModo) modoSel(E.tres.selModo);
+      E.tres.herramienta3d(h === 'mano' ? null : h);
+      $$('#hud3d [data-h3]').forEach(b => b.classList.toggle('on', b.dataset.h3 === h));
+      $('#ayuda3d').textContent = AY3[h] || ''; $('#ayuda3d').hidden = !AY3[h];
+    };
+    $$('#hud3d [data-h3]').forEach(b => b.onclick = () => E.herr3d(b.dataset.h3));
+    $('#ayuda3d').hidden = true;
+    const plegar = (v) => { $('#hud3dCuerpo').hidden = v; $('#hud3d').classList.toggle('plegado', v); $('#btHud3d').textContent = v ? '▸ Menú' : '▾'; guardarPref('hud3dPlegado', v); };
+    $('#btHud3d').onclick = () => plegar(!$('#hud3dCuerpo').hidden); plegar(leerPref('hud3dPlegado', false));
     $('#btSelUndo3d').onclick = async () => {
       const v = vuelo(); if (!v) return;
       try { const r = await post(`/api/vuelo/${v.id}/seleccion/quitar`, { todas: false }); await refrescarEstado(); repintarPendientes();
@@ -471,7 +544,7 @@ async function cargar3D(forzar = false) {
         E.tres.cargarNube(buf, meta);
         if (!meta.rgb && $('#col3d').value === 'rgb') $('#col3d').value = 'cota';
         E.tres.colorear($('#col3d').value); E.tres.tamPunto(Number($('#tam3d').value)); E.tres.verNube($('#ckNube3d').checked);
-        repintarPendientes();
+        repintarPendientes(); extras3d();
       }
       let modo = $('#sup3d').value;
       if (!modo && v.n_muestra === 0) modo = 'orto';
@@ -758,7 +831,13 @@ const PANELES = {
       <button class="btn prim" data-calc ${v.n_total ? '' : 'disabled'}>Calcular terreno (DTM)</button></div>`));
     $('[data-calc]', c).onclick = () => {
       const q = {}; $$('[data-p]', c).forEach(i => q[i.dataset.p] = i.type === 'checkbox' ? i.checked : Number(i.value));
-      lanzar(post(`/api/vuelos/${v.id}/terreno`, q), () => { E.clave3d = null; if (!E.modelo) E.modelo = 'cota_dtm'; actualizarModelo(); });
+      lanzar(post(`/api/vuelos/${v.id}/terreno`, q), () => {
+        E.clave3d = null; if (!E.modelo) E.modelo = 'cota_dtm'; actualizarModelo();
+        // mostrar la superficie del terreno en el 3D (como en Cyclone 3DR), sin la nube encima
+        if (!$('#sup3d').value) { $('#sup3d').value = 'homogenea'; guardarPref('sup3d', 'homogenea'); }
+        $('#ckNube3d').checked = false; cambiarVista('3d'); cargar3D(true);
+        aviso('Terreno listo: lo ves en 3D. Activa «Nube» para ver los puntos encima.', 'ok', 7000);
+      });
     };
     if (v.tiene_dtm) seccionEditarTerreno(c, v);
     c.appendChild(h(`<div class="seccion"><h3>Exportar</h3><div class="lista">
@@ -794,12 +873,13 @@ const PANELES = {
       <button class="btn" data-h="distancia">${icono('distancia')} Distancia (horizontal, inclinada y desnivel)</button>
       <button class="btn" data-h="area">${icono('area')} Área y perímetro</button>
       <button class="btn" data-h="perfil">${icono('perfil')} Perfil / corte del terreno</button>
-      <button class="btn" data-h="info">${icono('info')} Consultar cota de un punto</button></div>
+      <button class="btn" data-h="info">${icono('info')} Consultar cota de un punto</button>
+      <button class="btn" data-h="etiqueta">${icono('etiqueta')} Etiqueta de coordenadas y cota (E)</button></div>
       <div class="rejilla2" style="margin-top:10px"><label>Corredor del perfil</label><select data-ancho>${sel([['0.5', '0,5 m'], ['1', '1 m'], ['2', '2 m'], ['5', '5 m']], String(leerPref('anchoPerfil', 1)))}</select></div>
       <div class="ayuda" style="margin-top:8px">Atajos en el mapa: <b>D</b> distancia · <b>A</b> área · <b>P</b> perfil · <b>V</b> volumen · <b>G</b> grúa · <b>I</b> cota · <b>Esc</b> cancelar · <b>Retroceso</b> borra el último punto.</div></div>`));
     $$('[data-h]', c).forEach(b => b.onclick = () => herramienta(b.dataset.h));
     $('[data-ancho]', c).onchange = (e) => guardarPref('anchoPerfil', Number(e.target.value));
-    listaResultados(c, ['distancia', 'area', 'perfil'], 'Medidas');
+    listaResultados(c, ['distancia', 'area', 'perfil', 'etiqueta'], 'Medidas y etiquetas');
   },
 
   // ------------------------------------------------------------ VOLUMEN

@@ -48,9 +48,11 @@ def cotas(xy, rej_dtm=None, rej_dsm=None, modo="dtm", radio=0.5):
     return z
 
 
-def dxf_polilineas(ruta, polis):
-    """polis: [{'capa': str, 'xyz': [[x,y,z],...]}] → DXF R12 con POLYLINE 3D (las abre AutoCAD y Civil 3D)."""
-    capas = sorted({p["capa"] for p in polis})
+def dxf_polilineas(ruta, polis, puntos=None):
+    """polis: [{'capa': str, 'xyz': [[x,y,z],...]}] → DXF R12 con POLYLINE 3D (las abre AutoCAD y Civil 3D).
+    puntos: etiquetas [{'nombre','xyz'}] → POINT + TEXT en la capa ETIQUETAS."""
+    puntos = [q for q in (puntos or []) if q["xyz"][2] is not None]
+    capas = sorted({p["capa"] for p in polis} | ({"ETIQUETAS"} if puntos else set()))
     colores = [1, 3, 5, 6, 4, 2, 30, 140, 210, 7]
     with open(ruta, "w", encoding="ascii", errors="replace") as fh:
         w = fh.write
@@ -67,13 +69,23 @@ def dxf_polilineas(ruta, polis):
             for x, y, z in pts:
                 w(f"0\nVERTEX\n8\n{p['capa']}\n10\n{x:.3f}\n20\n{y:.3f}\n30\n{z:.3f}\n70\n32\n")
             w(f"0\nSEQEND\n8\n{p['capa']}\n")
+        for q in puntos:
+            x, y, z = q["xyz"]
+            w(f"0\nPOINT\n8\nETIQUETAS\n10\n{x:.3f}\n20\n{y:.3f}\n30\n{z:.3f}\n")
+            w(f"0\nTEXT\n8\nETIQUETAS\n10\n{x + 0.3:.3f}\n20\n{y + 0.3:.3f}\n30\n{z:.3f}\n40\n0.5\n1\n{q['nombre']} Z={z:.3f}\n")
         w("0\nENDSEC\n0\nEOF\n")
 
 
-def csv_pnezd(ruta, polis):
+def csv_pnezd(ruta, polis, puntos=None):
     """Puntos P,N,E,Z,D (formato de importación de puntos de Civil 3D, 'PNEZD separado por comas')."""
     n = 1
     with open(ruta, "w", encoding="utf-8") as fh:
+        for q in puntos or []:
+            x, y, z = q["xyz"]
+            if z is None:
+                continue
+            fh.write(f"{n},{y:.3f},{x:.3f},{z:.3f},{q['nombre']}\n")
+            n += 1
         for p in polis:
             for x, y, z in p["xyz"]:
                 if z is None or not np.isfinite(z):
