@@ -35,7 +35,8 @@ export class Vista3D {
     this.grupoExa = new THREE.Group(); this.escena.add(this.grupoExa);
     this.nube = null; this.datos = null; this.sup = null; this.gruasG = null;
     this.ray = new THREE.Raycaster(); this.ray.params.Points.threshold = 0.4;
-    this.rend.domElement.addEventListener('dblclick', (e) => this._elegir(e));
+    this.rend.domElement.addEventListener('dblclick', (e) => { if (!this.selModo) this._elegir(e); });
+    this._prepararSeleccion();
     new ResizeObserver(() => this._tam()).observe(el);
     this._tam();
     const bucle = () => { requestAnimationFrame(bucle); if (this.el.offsetParent !== null) { this.ctrl.update(); this.rend.render(this.escena, this.cam); } };
@@ -63,7 +64,7 @@ export class Vista3D {
     const hag = new Float32Array(buf.slice(o, o + n * 4)); o += n * 4;
     const clase = new Uint8Array(buf, o, n); o += n;
     const inten = new Uint8Array(buf, o, n);
-    this.datos = { n, xyz, rgb, hag, clase, inten, meta };
+    this.datos = { n, xyz, rgb, hag, clase, inten, meta }; this.manual = null;
     if (this.nube) { this.grupoExa.remove(this.nube); this.nube.geometry.dispose(); }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
@@ -76,6 +77,7 @@ export class Vista3D {
 
   colorear(modo) {
     if (!this.datos) return;
+    this._ultimoColor = modo;
     const { n, xyz, rgb, hag, clase, inten, meta } = this.datos;
     const c = this.nube.geometry.getAttribute('color').array;
     const zmin = meta.zmin - meta.origen[2], zmax = meta.zmax - meta.origen[2], dz = Math.max(zmax - zmin, 1e-3);
@@ -91,6 +93,97 @@ export class Vista3D {
       } else if (modo === 'int' && meta.intensidad) { r = gg = b = inten[i]; }
       else { [r, gg, b] = rampa((xyz[3 * i + 2] - zmin) / dz, TERRENO); }
       c[3 * i] = r; c[3 * i + 1] = gg; c[3 * i + 2] = b;
+    }
+    this.nube.geometry.getAttribute('color').needsUpdate = true;
+    this._pintarManual();
+  }
+
+  // ------------------------------------------------ clasificación a mano (lazo / rectángulo)
+  _prepararSeleccion() {
+    const cv = document.createElement('canvas');
+    cv.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2';
+    if (getComputedStyle(this.el).position === 'static') this.el.style.position = 'relative';
+    this.el.appendChild(cv); this.selCanvas = cv;
+    const de = this.rend.domElement;
+    const xy = (e) => { const r = de.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    let pts = null;
+    const dibujar = () => {
+      const r = de.getBoundingClientRect(); if (cv.width !== r.width || cv.height !== r.height) { cv.width = r.width; cv.height = r.height; }
+      const g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height);
+      if (!pts || pts.length < 2) return;
+      const col = { suelo: '#c8823c', objeto: '#3ad17a', ruido: '#ff4d6d' }[this.selAccion] || '#ffd24d';
+      g.strokeStyle = col; g.fillStyle = col + '33'; g.lineWidth = 2; g.setLineDash([6, 4]);
+      g.beginPath(); pts.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill(); g.stroke();
+    };
+    de.addEventListener('pointerdown', (e) => {
+      if (!this.selModo || e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation(); de.setPointerCapture(e.pointerId);
+      pts = [xy(e)]; dibujar();
+    }, true);
+    de.addEventListener('pointermove', (e) => {
+      if (!this.selModo || !pts) return;
+      const p = xy(e);
+      if (this.selModo === 'rect') { const [x0, y0] = pts[0]; pts = [[x0, y0], [p[0], y0], p, [x0, p[1]]]; }
+      else { const u = pts[pts.length - 1]; if (Math.hypot(p[0] - u[0], p[1] - u[1]) > 4) pts.push(p); }
+      dibujar();
+    }, true);
+    de.addEventListener('pointerup', (e) => {
+      if (!this.selModo || !pts) return;
+      const r = de.getBoundingClientRect(); const pol = pts; pts = null; dibujar();
+      if (pol.length < 3) return;
+      const ndc = pol.map(([x, y]) => [x / r.width * 2 - 1, -(y / r.height) * 2 + 1]);
+      this.grupoExa.updateMatrixWorld(true); this.cam.updateMatrixWorld(true);
+      const m = new THREE.Matrix4().multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse).multiply(this.grupoExa.matrixWorld);
+      const sel = { accion: this.selAccion, mvp: Array.from(m.elements), poly: ndc };
+      this.marcarSeleccion(sel);
+      this.cb.alSeleccionar?.(sel);
+    }, true);
+  }
+
+  modoSeleccion(modo, accion) {   // modo: null | 'lazo' | 'rect'
+    this.selModo = modo; this.selAccion = accion;
+    this.ctrl.enabled = !modo;
+    this.rend.domElement.style.cursor = modo ? 'crosshair' : '';
+  }
+
+  _dentro(sel) {
+    // índices de la muestra que se ven dentro del polígono (a cualquier profundidad)
+    if (!this.datos) return [];
+    const { n, xyz } = this.datos, e = sel.mvp, P = sel.poly, out = [];
+    let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const [a, b] of P) { x0 = Math.min(x0, a); x1 = Math.max(x1, a); y0 = Math.min(y0, b); y1 = Math.max(y1, b); }
+    for (let i = 0; i < n; i++) {
+      const x = xyz[3 * i], y = xyz[3 * i + 1], z = xyz[3 * i + 2];
+      const w = e[3] * x + e[7] * y + e[11] * z + e[15]; if (w <= 1e-9) continue;
+      const px = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w, py = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w;
+      if (px < x0 || px > x1 || py < y0 || py > y1) continue;
+      let ins = false;
+      for (let a = 0, b = P.length - 1; a < P.length; b = a++) {
+        if ((P[a][1] > py) !== (P[b][1] > py) && px < (P[b][0] - P[a][0]) * (py - P[a][1]) / (P[b][1] - P[a][1]) + P[a][0]) ins = !ins;
+      }
+      if (ins) out.push(i);
+    }
+    return out;
+  }
+
+  marcarSeleccion(sel) {
+    if (!this.datos) return 0;
+    if (!this.manual || this.manual.length !== this.datos.n) this.manual = new Int8Array(this.datos.n).fill(-1);
+    const cod = { suelo: 2, objeto: 1, ruido: 7 }[sel.accion];
+    const idx = this._dentro(sel);
+    for (const i of idx) this.manual[i] = cod;
+    this._pintarManual();
+    return idx.length;
+  }
+
+  limpiarManual() { this.manual = null; if (this._ultimoColor) this.colorear(this._ultimoColor); }
+
+  _pintarManual() {
+    if (!this.manual || !this.nube) return;
+    const c = this.nube.geometry.getAttribute('color').array, m = this.manual;
+    for (let i = 0; i < m.length; i++) {
+      if (m[i] < 0) continue;
+      const k = m[i] === 2 ? [200, 130, 60] : m[i] === 1 ? [58, 209, 122] : [16, 20, 27];
+      c[3 * i] = k[0]; c[3 * i + 1] = k[1]; c[3 * i + 2] = k[2];
     }
     this.nube.geometry.getAttribute('color').needsUpdate = true;
   }

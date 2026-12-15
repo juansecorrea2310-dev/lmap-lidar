@@ -251,7 +251,9 @@ def _calcular_terreno(p: Proyecto, vid, params, progreso=None):
         raise HTTPException(400, "Este vuelo no tiene nube de puntos; importa su DTM como raster")
     usar = params.get("usar_clase_las", True)
     kw = {k: params[k] for k in ("ventana_max_m", "pendiente", "dh0") if k in params}
-    dtm, _ = filtrar_terreno(zmin, suelo_las=p.rejilla(vid, "zsuelo") if usar else None, progreso=progreso, **kw)
+    dtm, _ = filtrar_terreno(zmin, suelo_las=p.rejilla(vid, "zsuelo") if usar else None, progreso=progreso,
+                             manual=p.rejilla(vid, "zmanual"),
+                             cubierto=np.isfinite(p.rejilla(vid, "dsm").data) if p.rejilla(vid, "dsm") is not None else None, **kw)
     dtm.nombre = "DTM"
     p.nube(vid)  # asegura la muestra en memoria para calcular alturas
     p.fijar_dtm(vid, dtm)
@@ -261,6 +263,70 @@ def _calcular_terreno(p: Proyecto, vid, params, progreso=None):
         p.guardar()
     _png_cache.clear()
     return {"vuelo": vid}
+
+
+# ---------------------------------------------------------------- clasificación a mano (lazo en el 3D)
+@app.post("/api/vuelo/{vid}/seleccion")
+def agregar_seleccion(vid: str, s: dict = Body(...)):
+    """Guarda una selección hecha en el 3D: {accion: suelo|objeto|ruido, mvp: [16], poly: [[x,y]...]}."""
+    from ..nube import CLASE_MANUAL, clases_manuales
+    p = P(); v = _vuelo(vid)
+    if s.get("accion") not in CLASE_MANUAL or len(s.get("mvp") or []) != 16 or len(s.get("poly") or []) < 3:
+        raise HTTPException(400, "Selección no válida")
+    sel = {"accion": s["accion"], "mvp": [float(a) for a in s["mvp"]], "poly": [[float(a), float(b)] for a, b in s["poly"]],
+           "aplicada": False}
+    n = p.nube(vid)
+    cuantos = 0
+    if n is not None and n.n:
+        cuantos = int((clases_manuales(n.x, n.y, n.z, [sel], p.meta["origen"]) >= 0).sum())
+        if n.n_total > n.n:
+            cuantos = int(round(cuantos * n.n_total / n.n))
+    with p.lock:
+        v.setdefault("clasif_manual", []).append(sel); p.guardar()
+    return {"puntos_aprox": cuantos, "selecciones": len(v["clasif_manual"]),
+            "pendientes": sum(1 for x in v["clasif_manual"] if not x.get("aplicada"))}
+
+
+@app.post("/api/vuelo/{vid}/seleccion/quitar")
+def quitar_seleccion(vid: str, todas: bool = Body(False, embed=True)):
+    """Deshace la última selección (o todas las que aún no se han aplicado; con todas=True, todas)."""
+    p = P(); v = _vuelo(vid)
+    lista = v.get("clasif_manual") or []
+    if not lista:
+        raise HTTPException(400, "No hay selecciones")
+    aplicada = lista[-1].get("aplicada") if not todas else any(x.get("aplicada") for x in lista)
+    with p.lock:
+        v["clasif_manual"] = [] if todas else lista[:-1]; p.guardar()
+    return {"selecciones": len(v["clasif_manual"]), "hay_que_recalcular": bool(aplicada)}
+
+
+@app.post("/api/vuelo/{vid}/reclasificar")
+def reclasificar(vid: str):
+    """Vuelve a leer la nube completa aplicando la clasificación a mano y recalcula el terreno."""
+    p = P(); v = _vuelo(vid)
+    if not v.get("ruta_nube"):
+        raise HTTPException(400, "Este vuelo no tiene nube de puntos")
+    falta = [r for r in partes_nube(v["ruta_nube"]) if not Path(r).exists()]
+    if falta:
+        raise HTTPException(400, f"No se encuentra el archivo original de la nube: {falta[0]}")
+    sels = list(v.get("clasif_manual") or [])
+
+    def tarea(progreso, cancelar, log):
+        n_ant = p.nube(vid)
+        res = v.get("res") or (v.get("params") or {}).get("res", 0.5)
+        maxp = int((v.get("params") or {}).get("max_puntos") or max(v.get("n_muestra") or 0, 1_000_000))
+        n = leer_nube(v["ruta_nube"], res, maxp, progreso=lambda f, m: progreso(0.75 * f, m), cancelar=cancelar,
+                      crs_manual=(n_ant.crs if n_ant else None) or p.meta.get("crs"),
+                      selecciones=sels, origen=p.meta["origen"])
+        p.actualizar_nube(vid, n)
+        log(f"Clasificación a mano: {len(sels)} selecciones aplicadas a {n.n_total:,} puntos")
+        _calcular_terreno(p, vid, (v.get("params") or {}).get("terreno") or {}, lambda f, m: progreso(0.75 + 0.25 * f, m))
+        with p.lock:
+            for s in v.get("clasif_manual") or []:
+                s["aplicada"] = True
+            p.guardar()
+        return {"vuelo": vid}
+    return gestor.lanzar(f"Clasificar a mano · {v['nombre']} ({len(sels)} selecciones)", tarea).a_dict()
 
 
 # ---------------------------------------------------------------- edición del terreno
@@ -930,14 +996,16 @@ def exportar_las(vuelo: str = Body(..., embed=True)):
     falta = [r for r in partes if not Path(r).exists()]
     if falta:
         raise HTTPException(400, f"No se encuentra el archivo original: {falta[0]}")
+    sels = [s for s in (v.get("clasif_manual") or [])]
+    org = p.meta.get("origen")
 
     def tarea(progreso, cancelar):
         if len(partes) == 1:
             ruta = p.exportes / f"{_seguro(v['nombre'])}_clasificada.laz"
-            exportar_las_clasificada(n, str(ruta), progreso=progreso, cancelar=cancelar)
+            exportar_las_clasificada(n, str(ruta), progreso=progreso, cancelar=cancelar, selecciones=sels, origen=org)
         else:   # vuelo en varias partes: una nube clasificada por parte, juntas en un zip
             ruta = _exportar_por_partes(p, v, partes, "clasificada", progreso, lambda ent, sal, pr: exportar_las_clasificada(
-                n, sal, progreso=pr, cancelar=cancelar, entrada=ent))
+                n, sal, progreso=pr, cancelar=cancelar, entrada=ent, selecciones=sels, origen=org))
         return {"archivo": str(ruta), "descarga": f"/api/exportes/{ruta.name}"}
     return gestor.lanzar(f"Nube clasificada · {v['nombre']}", tarea).a_dict()
 

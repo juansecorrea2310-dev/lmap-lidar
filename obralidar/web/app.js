@@ -384,10 +384,30 @@ function cambiarVista(v) {
   if (v === 'perfil' && !E.perfil) $('#perfSub').textContent = 'Traza un perfil en el mapa con la herramienta Perfil (P).';
 }
 
+function infoClsMan(extra) {
+  const v = vuelo(); const l = v?.clasif_manual || [];
+  const pend = l.filter(s => !s.aplicada).length;
+  $('#btReclas3d').disabled = !l.length && !pend;
+  $('#btReclas3d').textContent = pend ? `Aplicar y recalcular terreno (${pend})` : 'Aplicar y recalcular terreno';
+  if (extra !== undefined) $('#clsInfo3d').textContent = `${extra} · ${pend} sin aplicar${l.length - pend ? `, ${l.length - pend} ya aplicadas` : ''}. Café = terreno, verde = no es terreno, ocultos = ruido.`;
+}
+function repintarPendientes() {
+  if (!E.tres) return;
+  E.tres.manual = null; E.tres.colorear($('#col3d').value);
+  for (const s of (vuelo()?.clasif_manual || []).filter(s => !s.aplicada)) E.tres.marcarSeleccion(s);
+  infoClsMan();
+}
+async function refrescarEstado() { E.estado = await get('/api/proyecto'); infoClsMan(); }
+
 async function cargar3D(forzar = false) {
   if (!E.tres) {
     const { Vista3D } = await import('./tres.js');
     E.tres = new Vista3D($('#vista3d'), {
+      alSeleccionar: async (sel) => {
+        const v = vuelo(); if (!v) return;
+        try { const r = await post(`/api/vuelo/${v.id}/seleccion`, sel); await refrescarEstado(); infoClsMan(`≈ ${num(r.puntos_aprox, 0)} puntos marcados`); }
+        catch (e) { fallo(e); }
+      },
       alElegir: (p, i) => {
         const o = E.estado.meta.origen; const d = E.tres.datos;
         $('#info3d').hidden = false;
@@ -406,6 +426,24 @@ async function cargar3D(forzar = false) {
     $('#suave3d').oninput = () => { $('#suave3dv').textContent = $('#suave3d').value; };
     $('#suave3d').onchange = () => { guardarPref('suave3d', Number($('#suave3d').value)); cargar3D(true); };
     $('#ckGruas3d').onchange = () => E.tres.gruas(detalleGruas(), E.estado.meta.origen, $('#ckGruas3d').checked);
+    const modoSel = (m) => {
+      const ya = E.tres.selModo === m; E.tres.modoSeleccion(ya ? null : m, $('#clsAcc3d').value);
+      $('#btLazo3d').classList.toggle('prim', !ya && m === 'lazo'); $('#btRect3d').classList.toggle('prim', !ya && m === 'rect');
+    };
+    $('#btLazo3d').onclick = () => modoSel('lazo'); $('#btRect3d').onclick = () => modoSel('rect');
+    $('#clsAcc3d').onchange = () => { if (E.tres.selModo) E.tres.modoSeleccion(E.tres.selModo, $('#clsAcc3d').value); };
+    $('#clsMan3d').ontoggle = () => { if (!$('#clsMan3d').open && E.tres.selModo) modoSel(E.tres.selModo); };
+    $('#btSelUndo3d').onclick = async () => {
+      const v = vuelo(); if (!v) return;
+      try { const r = await post(`/api/vuelo/${v.id}/seleccion/quitar`, { todas: false }); await refrescarEstado(); repintarPendientes();
+        infoClsMan(r.hay_que_recalcular ? 'Quitada. Esa selección ya estaba aplicada: pulsa «Aplicar y recalcular» para rehacer el terreno.' : 'Última selección quitada'); }
+      catch (e) { fallo(e); }
+    };
+    $('#btReclas3d').onclick = () => {
+      const v = vuelo(); if (!v) return;
+      if (E.tres.selModo) modoSel(E.tres.selModo);
+      lanzar(post(`/api/vuelo/${v.id}/reclasificar`, {}), async () => { await refrescarEstado(); E.clave3d = null; actualizarModelo(); await cargar3D(true); infoClsMan('Clasificación aplicada'); aviso('Terreno recalculado con tu clasificación a mano', 'ok', 6000); });
+    };
   }
   const v = vuelo();
   if (!v) { E.tres.limpiar(); return; }
@@ -423,6 +461,7 @@ async function cargar3D(forzar = false) {
         E.tres.cargarNube(buf, meta);
         if (!meta.rgb && $('#col3d').value === 'rgb') $('#col3d').value = 'cota';
         E.tres.colorear($('#col3d').value); E.tres.tamPunto(Number($('#tam3d').value)); E.tres.verNube($('#ckNube3d').checked);
+        repintarPendientes();
       }
       let modo = $('#sup3d').value;
       if (!modo && v.n_muestra === 0) modo = 'orto';

@@ -36,6 +36,7 @@ class Nube:
     dtm: Rejilla | None = None
     hag: np.ndarray | None = None   # altura sobre terreno de los puntos de muestra
     info: dict = field(default_factory=dict)
+    zman: Rejilla | None = None     # mínimo de los puntos marcados a mano como terreno
 
     @property
     def n(self):
@@ -52,6 +53,39 @@ def _crs_las(header):
 
 SEP_PARTES = "|"
 
+# clasificación a mano: cada selección es un "lazo" dibujado en la vista 3D
+CLASE_MANUAL = {"suelo": 2, "objeto": 1, "ruido": 7}
+
+
+def clases_manuales(x, y, z, selecciones, origen):
+    """Clase asignada a mano a cada punto (-1 = sin cambio). Una selección guarda la matriz de la cámara
+    (proyección·vista·modelo, en coordenadas relativas al `origen` de la obra) y el polígono en pantalla
+    (coordenadas normalizadas -1..1): entra todo punto que se vea dentro del polígono, a cualquier
+    profundidad, como la selección por cerca de Civil 3D. Las selecciones posteriores mandan."""
+    from matplotlib.path import Path as MPath
+    out = np.full(len(x), -1, np.int8)
+    if not selecciones or len(x) == 0:
+        return out
+    P = np.c_[np.asarray(x, np.float64) - origen[0], np.asarray(y, np.float64) - origen[1],
+              np.asarray(z, np.float64) - origen[2], np.ones(len(x))]
+    for s in selecciones:
+        M = np.asarray(s["mvp"], np.float64).reshape(4, 4).T     # three.js guarda por columnas
+        c = P @ M.T
+        w = c[:, 3]
+        delante = w > 1e-9
+        if not delante.any():
+            continue
+        nx = np.where(delante, c[:, 0] / np.where(delante, w, 1), 9)
+        ny = np.where(delante, c[:, 1] / np.where(delante, w, 1), 9)
+        poly = np.asarray(s["poly"], np.float64)
+        caja = delante & (nx >= poly[:, 0].min()) & (nx <= poly[:, 0].max()) & (ny >= poly[:, 1].min()) & (ny <= poly[:, 1].max())
+        if not caja.any():
+            continue
+        idx = np.nonzero(caja)[0]
+        dentro = MPath(poly).contains_points(np.c_[nx[idx], ny[idx]])
+        out[idx[dentro]] = CLASE_MANUAL.get(s["accion"], -1)
+    return out
+
 
 def partes_nube(ruta) -> list[str]:
     """Un vuelo puede venir en varios LAS/LAZ: se guardan como 'a.laz|b.laz|c.laz'."""
@@ -63,7 +97,7 @@ def partes_nube(ruta) -> list[str]:
 def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
               progreso: Callable[[float, str], None] | None = None,
               cancelar: Callable[[], bool] | None = None,
-              crs_manual: str | None = None) -> Nube:
+              crs_manual: str | None = None, selecciones=None, origen=None) -> Nube:
     """Lee un LAS/LAZ completo por bloques.
 
     - Las rejillas (DSM, mínimo, suelo) usan TODOS los puntos.
@@ -93,6 +127,8 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
     zmax_g = np.full(nf * nc, -np.inf, np.float32)
     zmin_g = np.full(nf * nc, np.inf, np.float32)
     zsue_g = np.full(nf * nc, np.inf, np.float32)
+    zman_g = np.full(nf * nc, np.inf, np.float32) if selecciones else None
+    hay_manual = False
     cnt = np.zeros(nf * nc, np.int32)
     dims = set.intersection(*[set(c.point_format.dimension_names) for c in cabeceras])
     tiene_rgb = "red" in dims
@@ -112,6 +148,9 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
             y = np.asarray(pts.y, np.float64)
             z = np.asarray(pts.z, np.float32)
             cls = np.asarray(pts.classification, np.uint8)
+            man = clases_manuales(x, y, z, selecciones, origen) if selecciones else None
+            if man is not None:
+                cls = np.where(man >= 0, man, cls).astype(np.uint8)
             ok = ~np.isin(cls, CLASES_RUIDO)
             c = ((x - x0) / res).astype(np.int64)
             r = ((y0 - y) / res).astype(np.int64)
@@ -120,7 +159,15 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
             idx = r * nc + c
             io, zo = idx[ok], z[ok]
             np.maximum.at(zmax_g, io, zo)
-            np.minimum.at(zmin_g, io, zo)
+            if man is not None:   # lo marcado a mano como "no es terreno" no puede ser mínimo de suelo
+                cand = ok & (man != 1)
+                np.minimum.at(zmin_g, idx[cand], z[cand])
+                ms = ok & (man == 2)
+                if ms.any():
+                    hay_manual = True
+                    np.minimum.at(zman_g, idx[ms], z[ms])
+            else:
+                np.minimum.at(zmin_g, io, zo)
             np.add.at(cnt, io, 1)
             s = ok & (cls == 2)
             if s.any():
@@ -150,6 +197,7 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
     dsm = a_rej(zmax_g, -np.inf, "DSM")
     zmin = a_rej(zmin_g, np.inf, "Mínimo")
     zsue = a_rej(zsue_g, np.inf, "Suelo LAS") if hay_suelo else None
+    zman = a_rej(zman_g, np.inf, "Suelo a mano") if hay_manual else None
     nube = Nube(
         ruta=SEP_PARTES.join(rutas), crs=crs, n_total=int(n_total),
         x=np.concatenate(mx) if mx else np.zeros(0), y=np.concatenate(my) if my else np.zeros(0),
@@ -160,6 +208,7 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
         dsm=dsm, zmin=zmin, zmin_suelo=zsue, conteo=cnt2,
         info={"res": res, "muestra": p, "trae_suelo": hay_suelo, "trae_rgb": tiene_rgb},
     )
+    nube.zman = zman
     _cerrar_huecos_pequenos(dsm, np.nanmax)
     _cerrar_huecos_pequenos(zmin, np.nanmin)
     prog(0.93, "Filtrando ruido aislado…")
@@ -228,7 +277,8 @@ def _quitar_picos(nube: "Nube", salto=5.0):
 
 def filtrar_terreno(zmin: Rejilla, ventana_max_m: float = 20.0, pendiente: float = 0.3,
                     dh0: float = 0.3, dhmax: float = 3.0, suelo_las: Rejilla | None = None,
-                    progreso=None) -> tuple[Rejilla, np.ndarray]:
+                    progreso=None, manual: Rejilla | None = None,
+                    cubierto: np.ndarray | None = None) -> tuple[Rejilla, np.ndarray]:
     """Filtro morfológico progresivo (Zhang et al. 2003) sobre la rejilla de mínimos.
 
     Devuelve (DTM, máscara de celdas de suelo).
@@ -260,11 +310,17 @@ def filtrar_terreno(zmin: Rejilla, ventana_max_m: float = 20.0, pendiente: float
             k += 1
         suelo = valido & ~no_suelo
         z = zmin.data
+    if manual is not None and manual.data.shape == z.shape:
+        mf = np.isfinite(manual.data)      # lo marcado a mano como terreno siempre es terreno
+        suelo = suelo | mf
+        z = np.where(mf, manual.data, z)
     prog(0.75, "Interpolando terreno bajo objetos…")
     dtm = interpolar_huecos(np.where(suelo, z, np.nan).astype(np.float32))
     # suavizado ligero
     dtm = ndimage.gaussian_filter(dtm, 0.7)
-    fuera = ~np.isfinite(zmin.data)
+    # `cubierto`: celdas con algún punto (p. ej. el DSM). Sin él, las celdas sin mínimo de suelo
+    # (todo marcado a mano como "no es terreno") quedarían como huecos en vez de interpolarse.
+    fuera = ~(cubierto if cubierto is not None and cubierto.shape == zmin.data.shape else np.isfinite(zmin.data))
     # dejar sin dato lo que está lejos de cualquier punto (> 5 m)
     dist = ndimage.distance_transform_edt(fuera) * res
     dtm[dist > 5] = np.nan
@@ -318,7 +374,7 @@ def alturas_objetos(nube: Nube) -> Rejilla:
 
 
 def exportar_las_clasificada(nube: Nube, ruta_salida: str, umbral_suelo=0.25, progreso=None,
-                             cancelar=None, entrada=None):
+                             cancelar=None, entrada=None, selecciones=None, origen=None):
     """Reescribe el LAS/LAZ completo con suelo (2), ruido bajo (7) y altura sobre terreno (HAG)."""
     import laspy
     prog = progreso or (lambda f, m: None)
@@ -353,6 +409,9 @@ def exportar_las_clasificada(nube: Nube, ruta_salida: str, umbral_suelo=0.25, pr
                 cls[~es_ruido & ~sue & (cls == 2)] = 1
                 cls[~es_ruido & (cls == 0)] = 1
                 cls[~es_ruido & bajo] = 7
+                if selecciones:
+                    man = clases_manuales(x, y, z, selecciones, origen)
+                    cls = np.where(man >= 0, man, cls).astype(np.uint8)
                 rec.classification = cls
                 rec.HAG = np.nan_to_num(hag, nan=-9999).astype(np.float32)
                 w.write_points(rec)

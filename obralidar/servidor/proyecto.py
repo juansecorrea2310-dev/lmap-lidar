@@ -146,6 +146,8 @@ class Proyecto:
         nube.zmin.guardar(d / "zmin.tif")
         if nube.zmin_suelo is not None:
             nube.zmin_suelo.guardar(d / "zsuelo.tif")
+        if nube.zman is not None:
+            nube.zman.guardar(d / "zmanual.tif")
         self._guardar_muestra(vid, nube)
         x0, x1, y0, y1 = nube.dsm.extent
         v = {"id": vid, "nombre": nombre, "fecha": fecha, "tipo": tipo, "ruta_nube": nube.ruta,
@@ -161,6 +163,26 @@ class Proyecto:
             self.fijar_origen(x0, y0, v["zmin"])
             self.guardar()
         return v
+
+    def actualizar_nube(self, vid, nube: Nube):
+        """Reemplaza las rejillas y la muestra de un vuelo ya registrado (p. ej. tras clasificar a mano)."""
+        d = self.dir_vuelo(vid)
+        with self.lock:
+            for k in [k for k in self._rej if k[0] == vid]:
+                self._rej.pop(k)
+            nube.dsm.guardar(d / "dsm.tif")
+            nube.zmin.guardar(d / "zmin.tif")
+            for tipo, r in (("zsuelo", nube.zmin_suelo), ("zmanual", nube.zman)):
+                if r is not None:
+                    r.guardar(d / f"{tipo}.tif")
+                else:
+                    (d / f"{tipo}.tif").unlink(missing_ok=True)
+            self._guardar_muestra(vid, nube)
+            self._nubes[vid] = nube
+            v = self.vuelos[vid]
+            v.update({"n_muestra": nube.n, "tiene_rgb": nube.rgb is not None,
+                      "trae_suelo": bool(nube.info.get("trae_suelo")), "ruido_quitado": nube.info.get("picos_quitados", 0)})
+            self.guardar()
 
     def _guardar_muestra(self, vid, nube: Nube):
         d = self.dir_vuelo(vid)
@@ -197,7 +219,7 @@ class Proyecto:
             return self._rej[k]
         n = self._nubes.get(vid)
         if n is not None:
-            r = {"dsm": n.dsm, "dtm": n.dtm, "zmin": n.zmin, "zsuelo": n.zmin_suelo}.get(tipo)
+            r = {"dsm": n.dsm, "dtm": n.dtm, "zmin": n.zmin, "zsuelo": n.zmin_suelo, "zmanual": n.zman}.get(tipo)
             if r is not None:
                 return r
         f = self.cache / "vuelos" / vid / f"{tipo}.tif"

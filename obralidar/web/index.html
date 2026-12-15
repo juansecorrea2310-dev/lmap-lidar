@@ -126,6 +126,12 @@
         <label class="ck" title="Líneas de quiebre automáticas: rojo arriba del talud (cresta), azul abajo (pie)"><input type="checkbox" id="ckBordes3d">Bordes <span style="color:#ff4040">●</span><span style="color:#4060ff">●</span></label>
         <label class="ck"><input type="checkbox" id="ckGruas3d" checked>Grúas</label>
       </div>
+      <details id="clsMan3d" style="margin-top:8px"><summary class="chico" style="cursor:pointer">Clasificar a mano</summary>
+        <div class="rejilla2" style="margin-top:6px"><label>Marcar como</label><select id="clsAcc3d">
+          <option value="objeto">No es terreno (vegetación, objeto)</option><option value="suelo">Terreno</option><option value="ruido">Eliminar (ruido)</option></select></div>
+        <div class="fila" style="gap:6px;margin-top:6px"><button class="btn chico crece" id="btLazo3d">Lazo</button><button class="btn chico crece" id="btRect3d">Rectángulo</button><button class="btn chico" id="btSelUndo3d" title="Deshacer la última selección">↶</button></div>
+        <div class="chico tenue" id="clsInfo3d" style="margin:6px 0">Gira la vista para ver bien lo que quieres marcar y encierra los puntos. Se marca todo lo que quede dentro, también lo de atrás.</div>
+        <button class="btn prim chico" id="btReclas3d" style="width:100%;justify-content:center" disabled>Aplicar y recalcular terreno</button></details>
       <div class="chico tenue" style="margin-top:8px">Arrastrar: girar · Der.: mover · Rueda: zoom · Doble clic: coordenadas</div>
     </div>
     <div class="flot mono" id="info3d" hidden></div>
