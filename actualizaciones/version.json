@@ -1,8 +1,8 @@
 {
- "version": "2.6.2",
- "fecha": "2026-12-15 08:55",
- "notas": "Ortofoto: botón Ver / quitar fotos, para dejar por fuera fotos malas (✕) y volver a usarlas (↺). Importar varios LAS/LAZ: ✕ para quitar un archivo antes de importar. Videos: ✕ en cada video.",
- "archivo": "LMap_LiDAR_2.6.2.zip",
- "sha256": "3bf804265e20490e395ba75668370e933d6d171d40e3ca3b6b4a98e360cdd0aa",
+ "version": "2.7.0",
+ "fecha": "2026-12-15 09:02",
+ "notas": "Vista 3D: Superficie Homogénea (tipo Cyclone 3DR), opcional. Casilla Bordes: crestas de talud en rojo y pies en azul. Control Suavizar (0 a 6). Ortofoto: quitar fotos. Importar LAS: quitar archivos. Videos: quitar con la ✕.",
+ "archivo": "LMap_LiDAR_2.7.0.zip",
+ "sha256": "6518bb099a84468daea853621d4d932de23aaef658607e9128b9367d41c5d7d5",
  "librerias": "74fe113055c6639b698c4cf58d54022572b4d52d860b190912338d6bc6bd1303"
 }
