@@ -255,11 +255,82 @@ def _calcular_terreno(p: Proyecto, vid, params, progreso=None):
     dtm.nombre = "DTM"
     p.nube(vid)  # asegura la muestra en memoria para calcular alturas
     p.fijar_dtm(vid, dtm)
+    _borrar_ediciones(p, vid)   # un terreno recalculado parte de cero
     with p.lock:
         p.vuelos[vid]["params"]["terreno"] = params
         p.guardar()
     _png_cache.clear()
     return {"vuelo": vid}
+
+
+# ---------------------------------------------------------------- edición del terreno
+NOMBRES_EDICION = {"suavizar": "Suavizar", "aplanar": "Aplanar", "rellenar": "Quitar montículo / rellenar",
+                   "desplazar": "Subir / bajar"}
+
+
+def _dir_ed(p, vid):
+    d = p.dir_vuelo(vid) / "ediciones"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _borrar_ediciones(p, vid):
+    import shutil
+    shutil.rmtree(p.dir_vuelo(vid) / "ediciones", ignore_errors=True)
+    with p.lock:
+        p.vuelos[vid].pop("ediciones_dtm", None)
+        p.guardar()
+
+
+@app.post("/api/vuelos/{vid}/editar_terreno")
+def editar_terreno(vid: str, cfg: dict = Body(...)):
+    """Edita el DTM. Guarda una copia antes de cada cambio (para deshacer) y el original la primera vez."""
+    import shutil
+    from ..edicion import editar
+    p = P(); _vuelo(vid)
+    accion = cfg.get("accion")
+    if accion in ("deshacer", "original"):
+        d = _dir_ed(p, vid)
+        lista = p.vuelos[vid].get("ediciones_dtm") or []
+        if not lista:
+            raise HTTPException(400, "No hay cambios para deshacer")
+        if accion == "original":
+            f = d / "original.tif"; lista = []
+        else:
+            f = d / f"{len(lista) - 1:03d}.tif"; lista = lista[:-1]
+        r = Rejilla.abrir(str(f), "DTM")
+        p.fijar_dtm(vid, r)
+        if accion == "original":
+            _borrar_ediciones(p, vid)
+        else:
+            f.unlink(missing_ok=True)
+            with p.lock:
+                p.vuelos[vid]["ediciones_dtm"] = lista; p.guardar()
+        _png_cache.clear()
+        return {"ediciones": lista}
+    r = p.rejilla(vid, "dtm")
+    if r is None:
+        raise HTTPException(400, "Este vuelo aún no tiene terreno (DTM). Calcúlalo primero.")
+    try:
+        nuevo, res = editar(r, accion, coords=cfg.get("coords"), nivel=float(cfg.get("nivel") or 2),
+                            cota=None if cfg.get("cota") in (None, "") else float(cfg["cota"]),
+                            delta=float(cfg.get("delta") or 0), transicion=float(cfg.get("transicion") or 0))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    d = _dir_ed(p, vid)
+    lista = list(p.vuelos[vid].get("ediciones_dtm") or [])
+    actual = p.dir_vuelo(vid) / "dtm.tif"
+    if not (d / "original.tif").exists():
+        r.guardar(d / "original.tif")
+    r.guardar(d / f"{len(lista):03d}.tif")
+    p.nube(vid) if p.vuelos[vid].get("n_total") else None
+    p.fijar_dtm(vid, Rejilla(nuevo, r.x0, r.y0, r.res, r.crs, "DTM"))
+    texto = NOMBRES_EDICION.get(accion, accion) + (" (todo el terreno)" if not cfg.get("coords") else "")
+    lista.append({"texto": texto, **res, "fecha": dt.datetime.now().strftime("%Y-%m-%d %H:%M")})
+    with p.lock:
+        p.vuelos[vid]["ediciones_dtm"] = lista; p.guardar()
+    _png_cache.clear()
+    return {"ediciones": lista, "resumen": res}
 
 
 @app.post("/api/vuelos/{vid}/terreno")

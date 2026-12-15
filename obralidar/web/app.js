@@ -265,6 +265,7 @@ const AYUDA = {
   area: 'Dibuja el contorno · doble clic cierra · Esc cancela', perfil: 'Dibuja la línea del corte · doble clic termina',
   poligono: 'Dibuja el polígono del volumen · doble clic cierra (ajusta la base en la sección Volúmenes)',
   polilinea3d: 'Clic en cada vértice (borde de vía, pie o corona de talud…) · doble clic termina · Retroceso borra el último · Esc cancela',
+  editar: 'Dibuja la zona del terreno a editar · doble clic cierra · Esc cancela',
   grua: 'Haz clic donde va cada mástil · Esc para terminar · luego arrástralas para moverlas', info: 'Clic en el mapa para ver cotas',
 };
 
@@ -273,14 +274,59 @@ function herramienta(t) {
   if (t === 'camara') { guardarVistaMapa(); return; }
   if (t === 'exportar') { const o = orto() || E.estado?.ortos?.[0]; if (!o) { aviso('No hay ortofotos en la obra todavía.'); return; } exportarOrto(o); return; }
   if (E.vista !== 'mapa') cambiarVista('mapa');
-  if (['distancia', 'perfil', 'poligono', 'grua', 'polilinea3d'].includes(t) && !E.vueloId && t !== 'distancia') { aviso('Primero importa un vuelo.'); return; }
+  if (['distancia', 'perfil', 'poligono', 'grua', 'polilinea3d', 'editar'].includes(t) && !E.vueloId && t !== 'distancia') { aviso('Primero importa un vuelo.'); return; }
   $$('#herr button').forEach(b => b.classList.toggle('on', b.dataset.h === t));
   mapa.herramienta(t === 'mano' ? null : t);
   const a = $('#ayudaHerr'); a.hidden = !AYUDA[t]; a.textContent = AYUDA[t] || '';
 }
 
+// ---------------- edición del terreno (DTM)
+const ACC_ED = [['rellenar', 'Quitar montículo / rellenar hueco'], ['aplanar', 'Aplanar (explanación)'], ['desplazar', 'Subir / bajar zona'], ['suavizar', 'Suavizar']];
+function seccionEditarTerreno(c, v) {
+  const o = leerPref('editarDtm', { accion: 'rellenar', nivel: 2, cota: '', delta: 0.5, transicion: 0 });
+  const ed = v.ediciones_dtm || [];
+  const s = h(`<div class="seccion"><h3>Editar terreno</h3>
+    <div class="rejilla2"><label>Herramienta</label><select data-e="accion">${sel(ACC_ED, o.accion)}</select>
+      <label data-solo="suavizar">Intensidad</label><div class="fila" data-solo="suavizar"><input type="range" data-e="nivel" min="1" max="6" step="1" value="${o.nivel}" class="crece"><span data-nv class="chico">${o.nivel}</span></div>
+      <label data-solo="aplanar">Cota</label><div class="fila" data-solo="aplanar"><input type="number" data-e="cota" value="${esc(o.cota)}" step="0.01" placeholder="promedio de la zona" class="crece"><span class="tenue">m</span></div>
+      <label data-solo="desplazar">Subir (+) / bajar (−)</label><div class="fila" data-solo="desplazar"><input type="number" data-e="delta" value="${o.delta}" step="0.1" class="crece"><span class="tenue">m</span></div>
+      <label data-solo="aplanar desplazar suavizar">Transición en el borde</label><div class="fila" data-solo="aplanar desplazar suavizar"><input type="number" data-e="transicion" value="${o.transicion}" step="0.5" min="0" class="crece"><span class="tenue">m</span></div></div>
+    <div class="ayuda" data-ay style="margin:8px 0"></div>
+    <div class="fila" style="gap:8px"><button class="btn prim crece" data-zona>${icono('poligono')} Dibujar zona en el mapa</button><button class="btn" data-todo data-solo="suavizar">Todo el terreno</button></div>
+    ${ed.length ? `<div style="margin-top:10px"><div class="tenue chico" style="margin-bottom:4px">Cambios hechos (${ed.length})</div>
+      <div class="chico" style="max-height:140px;overflow:auto">${ed.map((e, i) => `<div>${i + 1}. ${esc(e.texto)} · ${num(e.area_m2, 0)} m²${e.corte_m3 || e.relleno_m3 ? ` · corte ${num(e.corte_m3, 1)} / relleno ${num(e.relleno_m3, 1)} m³` : ''}${e.cota != null ? ` · cota ${num(e.cota, 2)}` : ''}</div>`).join('')}</div>
+      <div class="fila" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button class="btn crece" data-deshacer>↶ Deshacer el último</button><button class="btn crece" data-original>Volver al terreno original</button></div></div>` : ''}
+    <div class="ayuda" style="margin-top:8px">Los cambios quedan en el terreno de la obra: volúmenes, perfiles, curvas y exportaciones a Civil 3D usan el terreno editado. El original se guarda y puedes volver a él cuando quieras.</div></div>`);
+  const AY = {
+    rellenar: 'Dibuja alrededor del montículo, objeto o hueco: el interior se reemplaza por un terreno que sigue las cotas del borde. Sirve para quitar vegetación o maquinaria que quedó como terreno.',
+    aplanar: 'La zona queda plana a la cota que escribas (vacío = promedio de la zona). Con transición, el borde baja o sube suave hasta el terreno vecino.',
+    desplazar: 'Sube o baja toda la zona la cantidad indicada (por ejemplo, para simular un relleno o una excavación).',
+    suavizar: 'Quita la rugosidad (ruido, pasto, piedras sueltas) en la zona o en todo el terreno, sin mover las formas grandes.',
+  };
+  const val = () => { const r = {}; $$('[data-e]', s).forEach(i => r[i.dataset.e] = i.type === 'range' || (i.type === 'number' && i.dataset.e !== 'cota') ? Number(i.value) : i.value); return r; };
+  const ver = () => { const a = $('[data-e=accion]', s).value; $$('[data-solo]', s).forEach(e => e.hidden = !e.dataset.solo.split(' ').includes(a)); $('[data-ay]', s).textContent = AY[a]; $('[data-nv]', s).textContent = $('[data-e=nivel]', s).value; guardarPref('editarDtm', val()); };
+  $$('[data-e]', s).forEach(i => i.oninput = ver); ver();
+  $('[data-zona]', s).onclick = () => { E.editarDtm = { vuelo: v.id, ...val() }; herramienta('editar'); };
+  $('[data-todo]', s).onclick = () => aplicarEdicion({ ...val(), accion: 'suavizar' }, null, v.id);
+  if (ed.length) {
+    $('[data-deshacer]', s).onclick = () => aplicarEdicion({ accion: 'deshacer' }, null, v.id);
+    $('[data-original]', s).onclick = async () => { if (await confirmar('Volver al terreno original', `Se descartan los <b>${ed.length}</b> cambios hechos al terreno de este vuelo.`)) aplicarEdicion({ accion: 'original' }, null, v.id); };
+  }
+  c.appendChild(s);
+}
+async function aplicarEdicion(cfg, coords, vid) {
+  try {
+    aviso('Editando el terreno…', '', 2000);
+    const r = await post(`/api/vuelos/${vid}/editar_terreno`, { ...cfg, coords });
+    E.clave3d = null; await refrescar(); actualizarModelo(); if (E.vista === '3d') cargar3D(true);
+    const x = r.resumen;
+    aviso(x ? `<b>Terreno editado</b> · ${num(x.area_m2, 0)} m² · corte ${num(x.corte_m3, 1)} m³ · relleno ${num(x.relleno_m3, 1)} m³${x.cota != null ? ` · cota ${num(x.cota, 2)}` : ''}` : (cfg.accion === 'original' ? 'Terreno original restaurado' : 'Cambio deshecho'), 'ok', 7000);
+  } catch (e) { fallo(e); }
+}
+
 async function dibujado(tipo, c) {
   herramientaVisual(tipo);
+  if (tipo === 'editar') { const e = E.editarDtm || {}; return aplicarEdicion(e, c, e.vuelo || E.vueloId); }
   try {
     if (tipo === 'distancia' || tipo === 'area') {
       const r = await post('/api/medir', { tipo, coords: c, vuelo: E.vueloId || '' });
@@ -646,6 +692,7 @@ const PANELES = {
       const q = {}; $$('[data-p]', c).forEach(i => q[i.dataset.p] = i.type === 'checkbox' ? i.checked : Number(i.value));
       lanzar(post(`/api/vuelos/${v.id}/terreno`, q), () => { E.clave3d = null; if (!E.modelo) E.modelo = 'cota_dtm'; actualizarModelo(); });
     };
+    if (v.tiene_dtm) seccionEditarTerreno(c, v);
     c.appendChild(h(`<div class="seccion"><h3>Exportar</h3><div class="lista">
       <button class="btn" data-x="dsm" ${v.tiene_dsm ? '' : 'disabled'}>DSM · superficie (GeoTIFF)</button>
       <button class="btn" data-x="dtm" ${v.tiene_dtm ? '' : 'disabled'}>DTM · terreno (GeoTIFF)</button>

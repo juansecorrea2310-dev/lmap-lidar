@@ -190,8 +190,8 @@ export class Mapa {
     this.herr = tipo;
     this.dobleClic?.setActive(!tipo || tipo === 'info' || tipo === 'mano');
     if (!tipo || tipo === 'info' || tipo === 'mano') { this.el.style.cursor = tipo === 'info' ? 'help' : ''; return; }
-    const tipoGeom = { distancia: 'LineString', perfil: 'LineString', polilinea3d: 'LineString', area: 'Polygon', poligono: 'Polygon', grua: 'Point' }[tipo];
-    const col = tipo === 'poligono' ? '#ff8a2a' : tipo === 'perfil' ? '#d65cff' : tipo === 'polilinea3d' ? '#39d98a' : '#25b7e6';
+    const tipoGeom = { distancia: 'LineString', perfil: 'LineString', polilinea3d: 'LineString', area: 'Polygon', poligono: 'Polygon', editar: 'Polygon', grua: 'Point' }[tipo];
+    const col = tipo === 'editar' ? '#f0c419' : tipo === 'poligono' ? '#ff8a2a' : tipo === 'perfil' ? '#d65cff' : tipo === 'polilinea3d' ? '#39d98a' : '#25b7e6';
     this.dibujo = new ol.interaction.Draw({
       source: this.srcDibujo, type: tipoGeom,
       style: new ol.style.Style({
