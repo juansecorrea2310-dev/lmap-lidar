@@ -1,8 +1,8 @@
 {
- "version": "2.11.0",
- "fecha": "2026-12-15 12:16",
- "notas": "Vista 3D: herramientas Medir (M), Etiqueta (E), Polilínea 3D (L) y Zona para editar el terreno (Z). Menú 3D ordenado y plegable. Clasificar a mano: ahora se puede hacer zoom (rueda), mover (clic derecho) y girar (Alt + arrastrar) mientras seleccionas. Planta: herramienta Etiqueta (E) con Norte, Este y cota; las etiquetas salen en el DXF y el PNEZD. Al calcular el terreno se muestra la superficie en 3D.",
- "archivo": "LMap_LiDAR_2.11.0.zip",
- "sha256": "69d6f21bc34a340533f4fc9d659b0a119e80023c3c2f8ae4bfa588cc10fa44dc",
+ "version": "2.12.0",
+ "fecha": "2026-12-15 12:28",
+ "notas": "Terreno: botón Volver al anterior (deshace cada cálculo, hasta 10). Datos → Ajustar: mueve toda la nube, terreno, medidas y etiquetas a coordenadas o cota conocidas de un punto. Medir → Etiquetas: renombrar, borrar y guardar en CSV (PNEZD), TXT o DXF. Se quitaron las grúas de la pantalla.",
+ "archivo": "LMap_LiDAR_2.12.0.zip",
+ "sha256": "189e81ffbe61beb548e28c26c18c42ba7276a0b948f5262c4399956ea89504a1",
  "librerias": "74fe113055c6639b698c4cf58d54022572b4d52d860b190912338d6bc6bd1303"
 }
