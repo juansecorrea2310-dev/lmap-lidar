@@ -117,10 +117,13 @@
         <label>Puntos</label><select id="max3d"><option value="500000">0,5 M</option><option value="1500000" selected>1,5 M</option>
           <option value="3000000">3 M</option><option value="6000000">6 M</option></select>
         <label>Exagerar Z</label><input type="range" id="exa3d" min="1" max="3" step="0.25" value="1">
+        <label>Superficie</label><select id="sup3d"><option value="">Ninguna</option><option value="homogenea">Homogénea (tipo 3DR)</option>
+          <option value="orto">Con ortofoto</option><option value="cota">Por cota</option></select>
+        <label title="0 = terreno tal cual; más alto = más liso">Suavizar</label><div class="fila" style="gap:6px"><input type="range" id="suave3d" min="0" max="6" step="1" value="0" class="crece"><span id="suave3dv" class="chico tenue" style="width:14px">0</span></div>
       </div>
       <div class="fila" style="margin-top:8px;gap:12px;flex-wrap:wrap">
         <label class="ck"><input type="checkbox" id="ckNube3d" checked>Nube</label>
-        <label class="ck"><input type="checkbox" id="ckSup3d">Terreno + orto</label>
+        <label class="ck" title="Líneas de quiebre automáticas: rojo arriba del talud (cresta), azul abajo (pie)"><input type="checkbox" id="ckBordes3d">Bordes <span style="color:#ff4040">●</span><span style="color:#4060ff">●</span></label>
         <label class="ck"><input type="checkbox" id="ckGruas3d" checked>Grúas</label>
       </div>
       <div class="chico tenue" style="margin-top:8px">Arrastrar: girar · Der.: mover · Rueda: zoom · Doble clic: coordenadas</div>

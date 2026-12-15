@@ -340,3 +340,64 @@ def _arco_libre_max(libre: np.ndarray) -> int:
         run = run + 1 if v else 0
         mejor = max(mejor, run)
     return mejor
+
+
+def lineas_quiebre(dtm: Rejilla, angulo=12.0, pend_min=20.0, largo_min=4.0, max_lado=2000, max_puntos=300_000, suave=0.0):
+    """Bordes del terreno, como en Cyclone 3DR: crestas (arriba del talud, donde la pendiente
+    empieza a crecer) y pies (abajo, donde vuelve a aplanarse).
+
+    Se mide cuánto cambia la pendiente al bajar por el terreno. Si cambia más de `angulo` grados en
+    unos 2 m y el lado empinado tiene más de `pend_min` grados, es un borde. Se adelgaza a una celda
+    de ancho y se botan los trozos de menos de `largo_min` metros.
+    Devuelve {"cresta": [[x,y,z]...], "pie": [[x,y,z]...], "res": m}."""
+    from scipy import ndimage
+    d = dtm.data
+    f = max(1, int(np.ceil(max(d.shape) / max_lado)))
+    res = dtm.res * f
+    if f > 1:
+        d = d[::f, ::f]
+    ok = np.isfinite(d)
+    if ok.sum() < 25:
+        return {"cresta": [], "pie": [], "res": res}
+    # cotas en float64 y relativas a la mediana; los vacíos se rellenan con el vecino más cercano
+    z = d.astype(np.float64) - float(np.nanmedian(d))
+    if not ok.all():
+        idx = ndimage.distance_transform_edt(~ok, return_distances=False, return_indices=True)
+        z = z[tuple(idx)]
+    z = ndimage.gaussian_filter(z, sigma=max(1.0, (0.6 + suave) / res))
+    gy, gx = np.gradient(z, res)            # filas crecen hacia el sur
+    gy = -gy                                # derivada hacia el norte
+    g = np.hypot(gx, gy)
+    theta = np.degrees(np.arctan(g))
+    ty, tx = np.gradient(ndimage.gaussian_filter(theta, sigma=max(1.0, 0.6 / res)), res)
+    ty = -ty
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ux, uy = -gx / g, -gy / g           # dirección cuesta abajo
+    ux = np.nan_to_num(ux); uy = np.nan_to_num(uy)
+    k = (tx * ux + ty * uy) * 2.0           # grados de cambio de pendiente en ~2 m de bajada
+    vecina = ndimage.maximum_filter(theta, size=max(3, int(round(2.0 / res)) | 1))
+    # adelgazar: máximo de |k| comparado con las dos celdas vecinas en la dirección de bajada
+    ak = np.abs(k)
+    di = np.rint(-uy).astype(int); dj = np.rint(ux).astype(int)   # fila crece hacia el sur
+    nf, nc = ak.shape
+    ii, jj = np.indices(ak.shape)
+    a = ak[np.clip(ii + di, 0, nf - 1), np.clip(jj + dj, 0, nc - 1)]
+    b = ak[np.clip(ii - di, 0, nf - 1), np.clip(jj - dj, 0, nc - 1)]
+    base = ok & (ak >= angulo) & (vecina >= pend_min) & (ak >= a) & (ak >= b)
+    borde = ndimage.binary_erosion(ok, iterations=2)
+    base &= borde
+    out = {"res": res}
+    xs = dtm.x0 + (np.arange(nc) + 0.5) * res
+    ys = dtm.y0 - (np.arange(nf) + 0.5) * res
+    for nombre, m in (("cresta", base & (k > 0)), ("pie", base & (k < 0))):
+        lab, n = ndimage.label(m, structure=np.ones((3, 3)))
+        if n:
+            tam = ndimage.sum(m, lab, index=np.arange(1, n + 1))
+            vale = np.zeros(n + 1, bool); vale[1:] = tam * res >= largo_min
+            m = vale[lab]
+        r, c = np.nonzero(m)
+        if len(r) > max_puntos // 2:
+            s = np.linspace(0, len(r) - 1, max_puntos // 2).astype(int); r, c = r[s], c[s]
+        zz = z[r, c] + float(np.nanmedian(d)) if suave else d[r, c]
+        out[nombre] = np.column_stack([xs[c], ys[r], zz]).tolist()
+    return out

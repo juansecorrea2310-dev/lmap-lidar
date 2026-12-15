@@ -50,8 +50,8 @@ export class Vista3D {
   exagerar(k) { this.grupoExa.scale.set(1, 1, k); }
 
   limpiar() {
-    for (const o of [this.nube, this.sup, this.gruasG]) if (o) { this.grupoExa.remove(o); o.traverse?.(x => { x.geometry?.dispose(); x.material?.map?.dispose(); x.material?.dispose?.(); }); }
-    this.nube = this.sup = this.gruasG = null; this.datos = null; this._encuadrado = false;
+    for (const o of [this.nube, this.sup, this.gruasG, this.bordesG]) if (o) { this.grupoExa.remove(o); o.traverse?.(x => { x.geometry?.dispose(); x.material?.map?.dispose(); x.material?.dispose?.(); }); }
+    this.nube = this.sup = this.gruasG = this.bordesG = null; this.datos = null; this._encuadrado = false;
   }
 
   // ------------------------------------------------ nube
@@ -112,7 +112,8 @@ export class Vista3D {
   }
 
   // ------------------------------------------------ superficie
-  async cargarSuperficie(m, orto, origen) {
+  async cargarSuperficie(m, orto, origen, modo = 'orto') {
+    if (modo !== 'orto') orto = null;
     if (this.sup) { this.grupoExa.remove(this.sup); this.sup.geometry.dispose(); this.sup.material.map?.dispose(); this.sup.material.dispose(); this.sup = null; }
     if (!m) return;
     const { filas, cols, x0, y0, paso, z } = m;
@@ -139,6 +140,9 @@ export class Vista3D {
       const tex = await new THREE.TextureLoader().loadAsync(`/api/orto/${orto.id}/imagen.webp?lado=4096`);
       tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
       mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide, transparent: true, alphaTest: 0.5 });
+    } else if (modo === 'homogenea') {
+      // un solo color con buena luz, como en Cyclone 3DR: se lee el relieve por las sombras
+      mat = new THREE.MeshStandardMaterial({ color: 0xc9a75a, roughness: 0.78, metalness: 0.08, side: THREE.DoubleSide, flatShading: false });
     } else {
       // color por cota
       const col = new Float32Array(filas * cols * 3);
@@ -150,6 +154,22 @@ export class Vista3D {
     this.sup = new THREE.Mesh(g, mat);
     this.grupoExa.add(this.sup);
     if (!this._encuadrado) this.encuadrar();
+  }
+
+  // ------------------------------------------------ bordes (líneas de quiebre)
+  bordes(q) {
+    if (this.bordesG) { this.grupoExa.remove(this.bordesG); this.bordesG.traverse(x => { x.geometry?.dispose(); x.material?.dispose?.(); }); this.bordesG = null; }
+    if (!q) return;
+    const G = new THREE.Group();
+    const alto = Math.max(0.1, (q.res || 0.5) * 0.4);
+    for (const [lista, color] of [[q.cresta, 0xff3030], [q.pie, 0x3050ff]]) {
+      if (!lista?.length) continue;
+      const a = new Float32Array(lista.length * 3);
+      lista.forEach((p, i) => { a[3 * i] = p[0]; a[3 * i + 1] = p[1]; a[3 * i + 2] = p[2] + alto; });
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3));
+      G.add(new THREE.Points(g, new THREE.PointsMaterial({ color, size: 3, sizeAttenuation: false })));
+    }
+    this.bordesG = G; this.grupoExa.add(G);
   }
 
   // ------------------------------------------------ grúas

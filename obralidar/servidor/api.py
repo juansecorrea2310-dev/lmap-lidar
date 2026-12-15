@@ -478,7 +478,7 @@ def nube_bin(vid: str, maximo: int = 1_500_000):
 
 
 @app.get("/api/vuelo/{vid}/malla.json")
-def malla(vid: str, tipo: str = "dtm", lado: int = 400):
+def malla(vid: str, tipo: str = "dtm", lado: int = 400, suave: float = 0.0):
     """Superficie decimada para el 3D: alturas relativas al origen (NaN = sin dato)."""
     p = P(); _vuelo(vid)
     r = p.rejilla(vid, tipo) or p.rejilla(vid, "dsm" if tipo == "dtm" else "dtm")
@@ -486,11 +486,43 @@ def malla(vid: str, tipo: str = "dtm", lado: int = 400):
         raise HTTPException(400, "Sin superficie")
     f = max(1, int(np.ceil(max(r.data.shape) / lado)))
     d = r.data[::f, ::f]
+    if suave > 0:
+        d = _suavizar(d, suave)
     o = p.meta["origen"]
     x0, x1, y0, y1 = r.extent
     z = np.where(np.isfinite(d), d - o[2], None)
     return {"filas": d.shape[0], "cols": d.shape[1], "x0": x0 - o[0] + r.res * f / 2, "y0": y1 - o[1] - r.res * f / 2,
             "paso": r.res * f, "z": [None if v is None else round(float(v), 2) for v in z.ravel()]}
+
+
+def _suavizar(d, nivel):
+    """Suaviza una rejilla con huecos (NaN) sin correr los bordes: promedio gaussiano normalizado,
+    en float64 y relativo a la mediana (con cotas de ~2000 m el float32 pierde precisión)."""
+    from scipy import ndimage
+    ok = np.isfinite(d)
+    if not ok.any():
+        return d
+    m = float(np.nanmedian(d))
+    z = np.where(ok, d.astype(np.float64) - m, 0.0)
+    s = 0.8 * float(nivel)
+    a = ndimage.gaussian_filter(z, s); w = ndimage.gaussian_filter(ok.astype(np.float64), s)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = a / w + m
+    return np.where(ok, out, np.nan)
+
+
+@app.get("/api/vuelo/{vid}/quiebres.json")
+def quiebres(vid: str, angulo: float = 12.0, suave: float = 0.0):
+    """Bordes del terreno (crestas y pies de talud) para verlos en el 3D, relativos al origen."""
+    from ..analisis import lineas_quiebre
+    p = P(); _vuelo(vid)
+    r = p.rejilla(vid, "dtm") or p.rejilla(vid, "dsm")
+    if r is None:
+        raise HTTPException(400, "Sin superficie")
+    q = lineas_quiebre(r, angulo=angulo, suave=0.5 * suave)
+    o = p.meta["origen"]
+    rel = lambda L: [[round(x - o[0], 2), round(y - o[1], 2), round(z - o[2], 2)] for x, y, z in L if z == z]
+    return {"cresta": rel(q["cresta"]), "pie": rel(q["pie"]), "res": q["res"]}
 
 
 # =========================================================================== análisis

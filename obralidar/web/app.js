@@ -244,7 +244,7 @@ function crearMapa() {
   $('#selFondo').value = leerPref('fondo', 'sat');
   mapa.fondo($('#selFondo').value);
   $('#selFondo').onchange = (e) => { mapa.fondo(e.target.value); guardarPref('fondo', e.target.value); };
-  $('#selOrto').onchange = (e) => { E.ortoId = e.target.value || null; mapa.ortofoto(orto()); if (E.vista === '3d' && $('#ckSup3d').checked) cargar3D(true); };
+  $('#selOrto').onchange = (e) => { E.ortoId = e.target.value || null; mapa.ortofoto(orto()); if (E.vista === '3d' && $('#sup3d').value === 'orto') cargar3D(true); };
   $('#selModelo').onchange = (e) => { E.modelo = e.target.value; actualizarModelo(); };
   $('#opModelo').oninput = (e) => mapa.modelo(undefined, Number(e.target.value)) ;
   ['#ckRes', '#ckGruas', '#ckFotos'].forEach(s => $(s).onchange = pintarVectores);
@@ -353,12 +353,17 @@ async function cargar3D(forzar = false) {
     $('#exa3d').oninput = (e) => E.tres.exagerar(Number(e.target.value));
     $('#ckNube3d').onchange = (e) => E.tres.verNube(e.target.checked);
     $('#max3d').onchange = () => cargar3D(true);
-    $('#ckSup3d').onchange = () => cargar3D(true);
+    $('#sup3d').value = leerPref('sup3d', ''); $('#ckBordes3d').checked = leerPref('bordes3d', false);
+    $('#sup3d').onchange = () => { guardarPref('sup3d', $('#sup3d').value); cargar3D(true); };
+    $('#ckBordes3d').onchange = () => { guardarPref('bordes3d', $('#ckBordes3d').checked); cargar3D(true); };
+    $('#suave3d').value = leerPref('suave3d', 0); $('#suave3dv').textContent = $('#suave3d').value;
+    $('#suave3d').oninput = () => { $('#suave3dv').textContent = $('#suave3d').value; };
+    $('#suave3d').onchange = () => { guardarPref('suave3d', Number($('#suave3d').value)); cargar3D(true); };
     $('#ckGruas3d').onchange = () => E.tres.gruas(detalleGruas(), E.estado.meta.origen, $('#ckGruas3d').checked);
   }
   const v = vuelo();
   if (!v) { E.tres.limpiar(); return; }
-  const clave = `${v.id}|${$('#max3d').value}|${$('#ckSup3d').checked}|${E.ortoId}|${v.tiene_dtm}`;
+  const clave = `${v.id}|${$('#max3d').value}|${$('#sup3d').value}|${$('#ckBordes3d').checked}|${$('#suave3d').value}|${E.ortoId}|${v.tiene_dtm}`;
   if (clave !== E.clave3d || forzar) {
     E.clave3d = clave;
     const origen = E.estado.meta.origen;
@@ -373,8 +378,12 @@ async function cargar3D(forzar = false) {
         if (!meta.rgb && $('#col3d').value === 'rgb') $('#col3d').value = 'cota';
         E.tres.colorear($('#col3d').value); E.tres.tamPunto(Number($('#tam3d').value)); E.tres.verNube($('#ckNube3d').checked);
       }
-      const sup = $('#ckSup3d').checked || v.n_muestra === 0;
-      await E.tres.cargarSuperficie(sup ? await get(`/api/vuelo/${v.id}/malla.json?tipo=dtm&lado=500`) : null, sup ? orto() : null, origen);
+      let modo = $('#sup3d').value;
+      if (!modo && v.n_muestra === 0) modo = 'orto';
+      if (modo === 'orto' && !orto()) modo = 'homogenea';
+      await E.tres.cargarSuperficie(modo ? await get(`/api/vuelo/${v.id}/malla.json?tipo=dtm&lado=${modo === 'homogenea' ? 900 : 500}&suave=${$('#suave3d').value}`) : null, modo === 'orto' ? orto() : null, origen, modo);
+      if ($('#ckBordes3d').checked) { aviso('Buscando bordes del terreno…', '', 2500); E.tres.bordes(await get(`/api/vuelo/${v.id}/quiebres.json?suave=${$('#suave3d').value}`)); }
+      else E.tres.bordes(null);
       E.tres.exagerar(Number($('#exa3d').value));
     } catch (e) { fallo(e); }
   }
