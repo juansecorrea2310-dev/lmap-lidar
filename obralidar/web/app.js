@@ -821,7 +821,7 @@ const PANELES = {
       <div class="rejilla2" style="margin-top:8px"><label>Detalle</label><select data-v="nivel">${sel([['0', 'Rápido'], ['1', 'Normal'], ['2', 'Alto (más lento)']], '1')}</select></div>
       <button class="btn prim" style="margin-top:10px;width:100%;justify-content:center" data-go3d>▶ Generar modelo 3D</button>
       <div class="ayuda" style="margin-top:8px">Saca los cuadros más nítidos del video, los reconstruye en 3D y entrega una nube densa en color que ves en la vista <b>3D</b> (también sirve para volúmenes y perfiles).
-      Puedes marcar <b>varios videos</b> de la misma obra: se unen en un solo modelo.
+      Puedes marcar <b>varios videos</b> de la misma obra: se unen en un solo modelo. Si vuelves a <b>Elegir…</b> se agregan a los que ya están; con la <b>✕</b> quitas uno.
       Para que quede en coordenadas de la obra, deja junto a cada video su archivo <b>.SRT</b> con el mismo nombre (en DJI Fly: Ajustes → Cámara → <i>Subtítulos de video</i>). No hay que elegirlo: la app lo busca sola y abajo del video te dice si lo encontró. Sin él, el modelo sale con escala aproximada.
       Recomendado: vuelo lento, órbita o pasadas alrededor de la estructura, sin cambios bruscos de zoom.</div></div>
       <div class="seccion"><button class="btn envuelve" style="width:100%" data-abrir>Abrir resultados de un procesamiento ODM existente…</button>
@@ -867,14 +867,22 @@ const PANELES = {
       const cont = $('[data-vlista]', s); const vs = listaV(); if (!vs.length) { cont.innerHTML = ''; return; }
       try {
         const r = await post('/api/video3d/revisar', { videos: vs });
-        cont.innerHTML = r.videos.map(v => `<div>${v.existe ? (v.srt ? `✅ ${esc(v.nombre)} <span class="tenue">· GPS: ${esc(v.srt)}</span>` : `⚠️ ${esc(v.nombre)} <span class="tenue">· sin .SRT al lado (queda sin coordenadas)</span>`) : `❌ ${esc(v.nombre)} <span class="tenue">· no se encuentra</span>`}</div>`).join('');
+        const x = i => `<button type="button" data-quitarv="${i}" title="Quitar este video" style="border:0;background:none;color:#e5484d;cursor:pointer;font-size:15px;line-height:1;padding:0 6px 0 0">✕</button>`;
+        cont.innerHTML = r.videos.map((v, i) => `<div style="display:flex;align-items:baseline;gap:2px;margin:2px 0">${x(i)}<span>${v.existe ? (v.srt ? `✅ ${esc(v.nombre)} <span class="tenue">· GPS: ${esc(v.srt)}</span>` : `⚠️ ${esc(v.nombre)} <span class="tenue">· sin .SRT al lado (queda sin coordenadas)</span>`) : `❌ ${esc(v.nombre)} <span class="tenue">· no se encuentra</span>`}</span></div>`).join('')
+          + (r.videos.length > 1 ? `<div style="margin-top:4px"><a href="#" data-quitarv="todos" class="tenue">Quitar todos</a></div>` : '');
+        cont.querySelectorAll('[data-quitarv]').forEach(b => b.onclick = ev => {
+          ev.preventDefault(); const k = b.dataset.quitarv;
+          const resto = k === 'todos' ? [] : listaV().filter((_, j) => j !== +k);
+          ponerV(resto);
+        });
       } catch (e) { cont.innerHTML = ''; }
     };
+    const ponerV = lista => { const v = lista.join(' | '); $('[data-v=video]', s).value = v; guardarPref('video3d', { video: v }); revisarV(); };
     revisarV();
     $('[data-v=video]', s).onchange = () => { guardarPref('video3d', { video: $('[data-v=video]', s).value.trim() }); revisarV(); };
     $('[data-elegirv]', s).onclick = async () => {
       const r = await explorar({ titulo: 'Videos del dron (puedes marcar varios)', tipo: 'video', clave: 'video', multiple: true });
-      if (r && r.length) { const v = r.join(' | '); $('[data-v=video]', s).value = v; guardarPref('video3d', { video: v }); revisarV(); }
+      if (r && r.length) { const ya = listaV(); ponerV(ya.concat(r.filter(x => !ya.includes(x)))); }
     };
     $('[data-go3d]', s).onclick = () => {
       const videos = listaV(); if (!videos.length) return aviso('Elige el video', 'error');

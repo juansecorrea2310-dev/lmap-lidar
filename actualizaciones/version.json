@@ -1,8 +1,8 @@
 {
- "version": "2.6.0",
- "fecha": "2026-12-15 08:37",
- "notas": "Modelo 3D desde video: ahora puedes elegir varios videos a la vez y se unen en un solo modelo. Debajo de cada video aparece si encontró su archivo .SRT (GPS).",
- "archivo": "LMap_LiDAR_2.6.0.zip",
- "sha256": "ba4e81962cfe1b0662dac778a8c4834eea2eced3eed5cb0b94ef8b1338113cc8",
+ "version": "2.6.1",
+ "fecha": "2026-12-15 08:52",
+ "notas": "Modelo 3D desde video: cada video tiene una ✕ para quitarlo y hay \"Quitar todos\". Si vuelves a Elegir…, los videos se agregan a los que ya estaban.",
+ "archivo": "LMap_LiDAR_2.6.1.zip",
+ "sha256": "6cc50293e06e06b7af9b1ec0b3575ac0c8dd63abca03da99719a644482efabfa",
  "librerias": "74fe113055c6639b698c4cf58d54022572b4d52d860b190912338d6bc6bd1303"
 }
