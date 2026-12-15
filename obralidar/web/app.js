@@ -816,11 +816,13 @@ const PANELES = {
       <button class="btn prim" style="margin-top:12px;width:100%;justify-content:center" data-go>▶ Generar ortofoto</button>
       <div data-prog style="margin-top:10px"></div></div>
       <div class="seccion"><h3>Modelo 3D desde video</h3>
-      <div class="fila"><input type="text" data-v="video" class="crece" placeholder="video del dron (MP4, MOV)" value="${esc(leerPref('video3d', {}).video || '')}"><button class="btn" data-elegirv>Elegir…</button></div>
+      <div class="fila"><input type="text" data-v="video" class="crece" placeholder="uno o varios videos del dron (MP4, MOV)" value="${esc(leerPref('video3d', {}).video || '')}"><button class="btn" data-elegirv>Elegir…</button></div>
+      <div data-vlista class="chico" style="margin-top:6px"></div>
       <div class="rejilla2" style="margin-top:8px"><label>Detalle</label><select data-v="nivel">${sel([['0', 'Rápido'], ['1', 'Normal'], ['2', 'Alto (más lento)']], '1')}</select></div>
       <button class="btn prim" style="margin-top:10px;width:100%;justify-content:center" data-go3d>▶ Generar modelo 3D</button>
       <div class="ayuda" style="margin-top:8px">Saca los cuadros más nítidos del video, los reconstruye en 3D y entrega una nube densa en color que ves en la vista <b>3D</b> (también sirve para volúmenes y perfiles).
-      Para que quede en coordenadas de la obra, deja junto al video su archivo <b>.SRT</b> (en DJI Fly: Ajustes → Cámara → <i>Subtítulos de video</i>). Sin él, el modelo sale con escala aproximada.
+      Puedes marcar <b>varios videos</b> de la misma obra: se unen en un solo modelo.
+      Para que quede en coordenadas de la obra, deja junto a cada video su archivo <b>.SRT</b> con el mismo nombre (en DJI Fly: Ajustes → Cámara → <i>Subtítulos de video</i>). No hay que elegirlo: la app lo busca sola y abajo del video te dice si lo encontró. Sin él, el modelo sale con escala aproximada.
       Recomendado: vuelo lento, órbita o pasadas alrededor de la estructura, sin cambios bruscos de zoom.</div></div>
       <div class="seccion"><button class="btn envuelve" style="width:100%" data-abrir>Abrir resultados de un procesamiento ODM existente…</button>
       <div class="ayuda" style="margin-top:10px">Vuelo recomendado: fotos cenitales (cámara a −90°), traslape ≥ 70 % frontal y ≥ 60 % lateral, altura constante.
@@ -860,14 +862,28 @@ const PANELES = {
           aviso(`Ortofoto lista (${esc(res.motor || 'LMap')}): ${res.unidas} de ${res.fotos} fotos · ${num(res.gsd_cm, 1)} cm/px${res.error_gps_m ? ` · ajuste GPS ${num(res.error_gps_m, 2)} m` : ''}${res.vuelo ? ' · modelo 3D en color agregado como vuelo (míralo en la vista 3D)' : ''}`, 'ok', 14000); }
       });
     };
-    $('[data-elegirv]', s).onclick = async () => { const r = await explorar({ titulo: 'Video del dron', tipo: 'video', clave: 'video' }); if (r) { $('[data-v=video]', s).value = r; guardarPref('video3d', { video: r }); } };
+    const listaV = () => $('[data-v=video]', s).value.split('|').map(x => x.trim()).filter(Boolean);
+    const revisarV = async () => {
+      const cont = $('[data-vlista]', s); const vs = listaV(); if (!vs.length) { cont.innerHTML = ''; return; }
+      try {
+        const r = await post('/api/video3d/revisar', { videos: vs });
+        cont.innerHTML = r.videos.map(v => `<div>${v.existe ? (v.srt ? `✅ ${esc(v.nombre)} <span class="tenue">· GPS: ${esc(v.srt)}</span>` : `⚠️ ${esc(v.nombre)} <span class="tenue">· sin .SRT al lado (queda sin coordenadas)</span>`) : `❌ ${esc(v.nombre)} <span class="tenue">· no se encuentra</span>`}</div>`).join('');
+      } catch (e) { cont.innerHTML = ''; }
+    };
+    revisarV();
+    $('[data-v=video]', s).onchange = () => { guardarPref('video3d', { video: $('[data-v=video]', s).value.trim() }); revisarV(); };
+    $('[data-elegirv]', s).onclick = async () => {
+      const r = await explorar({ titulo: 'Videos del dron (puedes marcar varios)', tipo: 'video', clave: 'video', multiple: true });
+      if (r && r.length) { const v = r.join(' | '); $('[data-v=video]', s).value = v; guardarPref('video3d', { video: v }); revisarV(); }
+    };
     $('[data-go3d]', s).onclick = () => {
-      const video = $('[data-v=video]', s).value.trim(); if (!video) return aviso('Elige el video', 'error');
-      guardarPref('video3d', { video });
-      lanzar(post('/api/video3d/procesar', { video, nivel: Number($('[data-v=nivel]', s).value) }), (res) => {
+      const videos = listaV(); if (!videos.length) return aviso('Elige el video', 'error');
+      guardarPref('video3d', { video: videos.join(' | ') });
+      lanzar(post('/api/video3d/procesar', { videos, nivel: Number($('[data-v=nivel]', s).value) }), (res) => {
         if (!res) return;
         E.vueloId = res.vuelo; guardarPref('vuelo', res.vuelo); sincronizar();
-        aviso(`Modelo 3D listo: ${num(res.puntos, 0)} puntos · ${res.ubicados} de ${res.cuadros} cuadros${res.georreferenciado ? ' · georreferenciado con el GPS del video' : ' · sin georreferencia (falta el .SRT)'}`, 'ok', 14000);
+        const geo = res.georreferenciado ? (res.videos > 1 ? ` · georreferenciado (${res.videos_con_srt} de ${res.videos} videos con GPS)` : ' · georreferenciado con el GPS del video') : ' · sin georreferencia (falta el .SRT)';
+        aviso(`Modelo 3D listo${res.videos > 1 ? ` (${res.videos} videos)` : ''}: ${num(res.puntos, 0)} puntos · ${res.ubicados} de ${res.cuadros} cuadros${geo}`, 'ok', 14000);
         cambiarVista('3d');
       });
     };

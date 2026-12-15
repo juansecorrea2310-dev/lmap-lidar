@@ -191,6 +191,7 @@ def _orientar_sin_gps(rec, reg):
 # ---------------------------------------------------------------- proceso completo
 def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, cancelar=None, log=print,
              origen_local=(0.0, 0.0, 0.0)):
+    """`video` puede ser un archivo o una lista de archivos (varios videos de la misma obra → un solo modelo)."""
     import pycolmap
     from pyproj import Transformer
 
@@ -200,32 +201,46 @@ def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, c
     t0 = time.time()
     prog = progreso or (lambda f, m: None)
     canc = cancelar or (lambda: False)
-    video = Path(video)
+    videos = [Path(v) for v in (video if isinstance(video, (list, tuple)) else [video])]
     trabajo = Path(tempfile.mkdtemp(prefix="lmap_video_"))
     try:
         maxc = max_cuadros or {0: 100, 1: 160, 2: 240}.get(nivel, 160)
-        cuadros = extraer_cuadros(video, trabajo / "cuadros", maxc, log=log, cancelar=canc,
-                                  progreso=lambda f, m: prog(0.02 + 0.12 * f, m))
-        if len(cuadros) < 8:
-            raise ValueError("El video es muy corto: se necesitan al menos 8 cuadros útiles")
-        # GPS desde el .SRT de DJI
-        gps, geo = {}, {}
-        srt = buscar_srt(video)
-        if srt:
-            reg_srt = leer_srt(srt)
+        nv = len(videos)
+        # con varios videos se reparten los cuadros (algo más en total, para que se unan bien)
+        por_video = maxc if nv == 1 else max(60, int(maxc * 1.5 / nv))
+        cuadros, gps, geo, srts = [], {}, {}, []
+        tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+        for iv, vid in enumerate(videos):
+            if nv > 1:
+                log(f"Video {iv + 1} de {nv}: {vid.name}")
+            sub = f"v{iv}"
+            cv = extraer_cuadros(vid, trabajo / "cuadros" / sub, por_video, log=log, cancelar=canc,
+                                 progreso=lambda f, m, iv=iv: prog(0.02 + 0.12 * (iv + f) / nv, m))
+            cuadros += [(ruta, seg, sub) for ruta, seg in cv]
+            # GPS desde el .SRT de DJI de ESTE video
+            srt = buscar_srt(vid)
+            reg_srt = leer_srt(srt) if srt else []
             if len(reg_srt) >= 5:
+                srts.append(srt)
                 ts = np.array([r[0] for r in reg_srt])
-                tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
-                for ruta, seg in cuadros:
+                for ruta, seg in cv:
                     k = int(np.clip(np.searchsorted(ts, seg), 0, len(ts) - 1))
                     _, lat, lon, alt = reg_srt[k]
                     x, y = tr.transform(lon, lat)
-                    gps[Path(ruta).name] = np.array([x, y, alt if math.isfinite(alt) else 0.0])
-                    geo[Path(ruta).name] = (lat, lon, alt if math.isfinite(alt) else 0.0)
+                    nombre = f"{sub}/{Path(ruta).name}"
+                    gps[nombre] = np.array([x, y, alt if math.isfinite(alt) else 0.0])
+                    geo[nombre] = (lat, lon, alt if math.isfinite(alt) else 0.0)
                 log(f"Subtítulo DJI encontrado ({srt.name}): {len(reg_srt)} posiciones GPS")
+            elif nv > 1:
+                log(f"⚠ {vid.name} no tiene su .SRT al lado: sus cuadros entran sin GPS")
+        srt = srts[0] if srts else None
+        if len(cuadros) < 8:
+            raise ValueError("El video es muy corto: se necesitan al menos 8 cuadros útiles")
         if not gps:
             log("Sin GPS (no está el .SRT del video): el modelo queda con escala y ubicación aproximadas. "
                 "Activa «Subtítulos de video» en DJI Fly/GO para georreferenciarlo.")
+            if nv > 1:
+                log("⚠ Sin GPS, los videos solo se unen si se ven partes comunes de la obra; si no, queda el más grande.")
 
         # reconstrucción
         prog(0.15, "Buscando puntos en los cuadros…")
@@ -235,7 +250,8 @@ def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, c
         ext.max_image_size = lado
         ext.sift.max_num_features = {0: 6000, 1: 8000, 2: 12000}.get(nivel, 8000)
         ro = pycolmap.ImageReaderOptions(); ro.camera_model = "OPENCV"
-        pycolmap.extract_features(bd, trabajo / "cuadros", camera_mode=pycolmap.CameraMode.SINGLE,
+        pycolmap.extract_features(bd, trabajo / "cuadros",
+                                  camera_mode=pycolmap.CameraMode.SINGLE if nv == 1 else pycolmap.CameraMode.PER_FOLDER,
                                   reader_options=ro, extraction_options=ext)
         if canc():
             raise Cancelado()
@@ -318,7 +334,8 @@ def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, c
         _guardar_nube(salida_laz, pts, col, crs if georef else None)
         prog(1.0, "Modelo 3D listo")
         return {"ruta": str(salida_laz), "puntos": int(len(pts)), "cuadros": len(cuadros), "ubicados": len(reg),
-                "georreferenciado": georef, "srt": bool(srt), "segundos": time.time() - t0}
+                "georreferenciado": georef, "srt": bool(srt), "videos": nv, "videos_con_srt": len(srts),
+                "segundos": time.time() - t0}
     finally:
         shutil.rmtree(trabajo, ignore_errors=True)
 

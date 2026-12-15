@@ -1066,32 +1066,59 @@ def _orto_lmap(p: Proyecto, cfg, nombre, fecha, n):
     return t.a_dict()
 
 
+@app.post("/api/video3d/revisar")
+def video3d_revisar(cfg: dict = Body(...)):
+    """Para cada video elegido dice si existe y si tiene al lado su .SRT (GPS)."""
+    from ..modelo3d import EXT_VIDEO, buscar_srt
+    out = []
+    for v in _lista_videos(cfg):
+        p = Path(v)
+        ok = p.is_file() and p.suffix.lower() in EXT_VIDEO
+        s = buscar_srt(p) if ok else None
+        out.append({"video": str(p), "nombre": p.name, "existe": ok, "srt": s.name if s else None})
+    return {"videos": out}
+
+
+def _lista_videos(cfg):
+    v = cfg.get("videos") or cfg.get("video") or []
+    if isinstance(v, str):
+        v = [x.strip() for x in v.split("|")]
+    return [x for x in v if x]
+
+
 @app.post("/api/video3d/procesar")
 def video3d_procesar(cfg: dict = Body(...)):
-    """Modelo 3D (nube densa en color) desde un video del dron, sin programas externos."""
+    """Modelo 3D (nube densa en color) desde uno o varios videos del dron, sin programas externos."""
     from ..modelo3d import EXT_VIDEO, buscar_srt, procesar as procesar_video
     p = P()
-    video = Path(cfg.get("video") or "")
-    if not video.is_file() or video.suffix.lower() not in EXT_VIDEO:
-        raise HTTPException(400, "Elige un archivo de video (MP4, MOV…)")
+    videos = [Path(v) for v in _lista_videos(cfg)]
+    if not videos:
+        raise HTTPException(400, "Elige el video (MP4, MOV…)")
+    for video in videos:
+        if not video.is_file() or video.suffix.lower() not in EXT_VIDEO:
+            raise HTTPException(400, f"No es un video válido (MP4, MOV…): {video.name or video}")
     nivel = int(cfg.get("nivel", 1))
-    nombre = _seguro(cfg.get("nombre") or video.stem)
-    fecha = cfg.get("fecha") or dt.datetime.fromtimestamp(video.stat().st_mtime).date().isoformat()
+    nv = len(videos)
+    nombre = _seguro(cfg.get("nombre") or (videos[0].stem + (f" +{nv - 1}" if nv > 1 else "")))
+    fecha = cfg.get("fecha") or dt.datetime.fromtimestamp(max(v.stat().st_mtime for v in videos)).date().isoformat()
     crs = p.meta.get("crs") or "EPSG:9377"
     destino = p.carpeta / "modelos3d"; destino.mkdir(exist_ok=True)
     laz = destino / f"{nombre}_{nuevo_id()}.laz"
     origen = p.meta.get("origen") or [0.0, 0.0, 0.0]
 
     def tarea(progreso, cancelar, log):
-        r = procesar_video(video, laz, crs, nivel=nivel, progreso=lambda f, m: progreso(0.92 * f, m),
+        r = procesar_video(videos if nv > 1 else videos[0], laz, crs, nivel=nivel,
+                           progreso=lambda f, m: progreso(0.92 * f, m),
                            cancelar=cancelar, log=log, origen_local=origen)
         progreso(0.94, "Cargando el modelo 3D en la obra…")
         n3 = leer_nube(str(laz), 0.1 if not r["georreferenciado"] else 0.25, crs_manual=crs)
-        etiqueta = f"Video {nombre}" + ("" if r["georreferenciado"] else " (sin georref.)")
-        v = p.registrar_nube(n3, etiqueta, fecha, {"res": 0.25, "video": str(video)}, tipo="fotogrametria")
-        return {"vuelo": v["id"], **{k: r[k] for k in ("puntos", "cuadros", "ubicados", "georreferenciado", "srt", "segundos")}}
-    srt = "con GPS" if buscar_srt(video) else "sin GPS"
-    t = gestor.lanzar(f"Modelo 3D · {nombre} (video {srt})", tarea, "odm", largo=True)
+        etiqueta = (f"Video {nombre}" if nv == 1 else f"Videos {nombre}") + ("" if r["georreferenciado"] else " (sin georref.)")
+        v = p.registrar_nube(n3, etiqueta, fecha, {"res": 0.25, "video": " | ".join(str(x) for x in videos)}, tipo="fotogrametria")
+        return {"vuelo": v["id"], **{k: r[k] for k in ("puntos", "cuadros", "ubicados", "georreferenciado", "srt",
+                                                        "videos", "videos_con_srt", "segundos")}}
+    con = sum(1 for v in videos if buscar_srt(v))
+    srt = ("con GPS" if con else "sin GPS") if nv == 1 else f"{nv} videos, {con} con GPS"
+    t = gestor.lanzar(f"Modelo 3D · {nombre} ({'video ' if nv == 1 else ''}{srt})", tarea, "odm", largo=True)
     return t.a_dict()
 
 
