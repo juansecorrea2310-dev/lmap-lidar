@@ -1,8 +1,8 @@
 {
- "version": "2.8.0",
- "fecha": "2026-12-15 09:24",
- "notas": "Terreno → Editar terreno: quitar montículo o rellenar hueco, aplanar a una cota, subir o bajar una zona y suavizar (por zona o todo). Muestra corte y relleno de cada cambio, con Deshacer y Volver al terreno original. Los volúmenes, perfiles y exportaciones usan el terreno editado.",
- "archivo": "LMap_LiDAR_2.8.0.zip",
- "sha256": "ed4d3d78f3d3f43abd8c42a7fee72f01041586a2251b4dec4c9907e8600d1323",
+ "version": "2.9.0",
+ "fecha": "2026-12-15 09:39",
+ "notas": "Vista 3D → Clasificar a mano: encierra puntos con Lazo o Rectángulo y márcalos como Terreno, No es terreno o Eliminar (ruido). Luego Aplicar y recalcular terreno lee la nube completa con tus correcciones. También se aplican al exportar la nube clasificada.",
+ "archivo": "LMap_LiDAR_2.9.0.zip",
+ "sha256": "8b35784cc3b9b052612b0d11dc745b1b4c5cee104c708e31e168a56a8bcd9adf",
  "librerias": "74fe113055c6639b698c4cf58d54022572b4d52d860b190912338d6bc6bd1303"
 }
