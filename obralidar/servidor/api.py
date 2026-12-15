@@ -952,7 +952,7 @@ def odm_fotos(carpeta: str = Body(..., embed=True)):
         raise HTTPException(404, "La carpeta no existe")
     fotos = listar_fotos(carpeta)
     gps = gps_fotos(fotos)
-    pts = []
+    pts, xy = [], {}
     if gps:
         from pyproj import CRS, Transformer
         crs = p.meta.get("crs") if p else None
@@ -962,7 +962,9 @@ def odm_fotos(carpeta: str = Body(..., embed=True)):
         t = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
         x, y = t.transform([g[2] for g in gps], [g[1] for g in gps])
         pts = [[float(a), float(b)] for a, b in zip(x, y)]
-    return {"n": len(fotos), "con_gps": len(gps), "puntos": pts,
+        xy = {Path(str(g[0])).name: q for g, q in zip(gps, pts)}
+    lista = [{"nombre": f.name, "gps": f.name in xy, "xy": xy.get(f.name)} for f in fotos]
+    return {"n": len(fotos), "con_gps": len(gps), "puntos": pts, "lista": lista,
             "nombre": f"{Path(carpeta).name}_{dt.date.today():%Y%m%d}"}
 
 
@@ -970,7 +972,8 @@ def odm_fotos(carpeta: str = Body(..., embed=True)):
 def odm_procesar(cfg: dict = Body(...)):
     from ..ortofoto_odm import CALIDADES, TrabajoODM, listar_fotos
     p = P()
-    fotos = listar_fotos(cfg["carpeta"])
+    excl = set(cfg.get("excluir") or [])
+    fotos = [f for f in listar_fotos(cfg["carpeta"]) if f.name not in excl]
     if len(fotos) < 5:
         raise HTTPException(400, "Se necesitan al menos 5 fotos (idealmente decenas o cientos con buen traslape)")
     opciones = dict(CALIDADES[cfg.get("calidad") or list(CALIDADES)[1]])
@@ -1016,6 +1019,7 @@ def _orto_lmap(p: Proyecto, cfg, nombre, fecha, n):
             from ..fotogrametria import procesar as procesar_3d
             log("Motor 3D: reconstrucción fotogramétrica (corrige pendientes y lente)")
             r = procesar_3d(cfg["carpeta"], salida, salida_dsm, crs=p.meta.get("crs"), nivel=nivel, gsd_salida=gsd,
+                            excluir=cfg.get("excluir") or (),
                             progreso=lambda f, m: progreso(0.9 * f, m), cancelar=cancelar, log=log)
         except Exception as e:  # noqa: BLE001
             if e.__class__.__name__ == "CanceladoOrto":
@@ -1023,6 +1027,7 @@ def _orto_lmap(p: Proyecto, cfg, nombre, fecha, n):
             log(f"La reconstrucción 3D no fue posible ({e}). Se arma un mosaico plano (menos preciso en pendientes).")
             from ..fotos_orto import procesar as procesar_plano
             r = procesar_plano(cfg["carpeta"], salida, crs=p.meta.get("crs"), gsd_salida=gsd,
+                               excluir=cfg.get("excluir") or (),
                                lado_proceso=LADO_LMAP[nivel], progreso=lambda f, m: progreso(0.9 * f, m),
                                cancelar=cancelar, log=log)
             r["dsm"] = None

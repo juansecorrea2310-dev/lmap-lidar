@@ -551,11 +551,18 @@ const PANELES = {
       const listo = (res) => { E.vueloId = res.vuelo; if (!E.modelo && !E.ortoId) E.modelo = 'cota_dsm'; refrescar().then(() => mapa.encuadrar(mapa.extensionObra(E.estado))); };
       const base = { res: o.res, max_puntos: o.max, terreno: o.terreno, epsg: o.epsg };
       if (r.length === 1) { lanzar(post('/api/vuelos/importar', { ruta: r[0], ...base }), listo); return; }
-      const modo = await modal({ titulo: `${r.length} archivos seleccionados`, ancho: 520,
-        cuerpo: `<div class="ayuda">${r.map(x => esc(x.split(/[\\/]/).pop())).join('<br>')}</div>
-          <p style="margin-top:10px">¿Son partes del <b>mismo levantamiento</b> (un vuelo entregado en varios archivos) o <b>vuelos de fechas distintas</b>?</p>`,
+      const cuerpo = h(`<div><div class="ayuda" data-lst></div>
+          <p style="margin-top:10px">¿Son partes del <b>mismo levantamiento</b> (un vuelo entregado en varios archivos) o <b>vuelos de fechas distintas</b>?</p></div>`);
+      const pintarL = () => {
+        $('[data-lst]', cuerpo).innerHTML = r.map((x, i) => `<div><button type="button" data-lq="${i}" title="Quitar este archivo" style="border:0;background:none;color:#e5484d;cursor:pointer;font-size:14px;padding:0 6px 0 0">✕</button>${esc(x.split(/[\\/]/).pop())}</div>`).join('');
+        const t = cuerpo.closest('.modal')?.querySelector('.cab h3'); if (t) t.textContent = `${r.length} archivos seleccionados`;
+        $$('[data-lq]', cuerpo).forEach(b => b.onclick = () => { r.splice(+b.dataset.lq, 1); if (!r.length) cuerpo.closest('.modal-fondo')?.querySelector('[data-x]')?.click(); else pintarL(); });
+      };
+      pintarL();
+      const modo = await modal({ titulo: `${r.length} archivos seleccionados`, ancho: 520, cuerpo,
         botones: [{ texto: 'Cancelar' }, { texto: 'Vuelos separados', valor: () => 'sep' }, { texto: 'Unir en un solo vuelo', clase: 'prim', valor: () => 'unir' }] });
-      if (modo === 'unir') lanzar(post('/api/vuelos/importar', { rutas: r, ...base }), listo);
+      if (modo === 'unir' && r.length === 1) lanzar(post('/api/vuelos/importar', { ruta: r[0], ...base }), listo);
+      else if (modo === 'unir') lanzar(post('/api/vuelos/importar', { rutas: r, ...base }), listo);
       else if (modo === 'sep') for (const x of r) await lanzar(post('/api/vuelos/importar', { ruta: x, ...base }), listo);
     };
     $('[data-i=orto]', c).onclick = async () => {
@@ -797,6 +804,8 @@ const PANELES = {
     const s = h(`<div><div class="seccion"><h3>1 · Fotos del dron</h3>
       <div class="fila"><input type="text" data-c="carpeta" class="crece" placeholder="carpeta con las fotos" value="${esc(o.carpeta || '')}"><button class="btn" data-elegir>Elegir…</button></div>
       <div class="chico" data-info style="margin-top:6px"></div>
+      <details data-fdet hidden style="margin-top:4px"><summary class="chico" style="cursor:pointer">Ver / quitar fotos</summary>
+        <div class="chico" data-flista style="max-height:220px;overflow:auto;margin-top:4px"></div></details>
       <div class="rejilla2" style="margin-top:8px"><label>Puntos de control</label><div class="fila"><input type="text" data-c="gcp" class="crece" placeholder="opcional: gcp_list.txt" value="${esc(o.gcp || '')}"><button class="btn chico" data-gcp>…</button></div></div></div>
       <div class="seccion"><h3>2 · Motor de procesamiento</h3><div class="rejilla2">
         <label>Dónde procesar</label><select data-c="motor">${sel([['lmap', 'LMap (integrado, sin programas)'], ['nativo', 'ODM instalado en este PC'], ['docker', 'ODM en Docker Desktop'], ['nodeodm', 'ODM en otro PC / servidor']], o.motor)}</select>
@@ -839,14 +848,37 @@ const PANELES = {
       guardar();
     }).catch(() => { });
     guardar();
+    // fotos quitadas a mano: se guardan por carpeta
+    const exclTodas = leerPref('fotos_excl', {});
+    let fotosLista = [];
+    const excl = () => new Set(exclTodas[$('[data-c=carpeta]', s).value.trim()] || []);
+    const pintarFotos = () => {
+      const ex = excl(), usadas = fotosLista.filter(f => !ex.has(f.nombre));
+      const n = usadas.length, g = usadas.filter(f => f.gps).length;
+      $('[data-info]', s).innerHTML = `<b>${n}</b> fotos${ex.size ? ` <span class="tenue">(${ex.size} quitadas)</span>` : ''} · <b>${g}</b> con GPS ${g < n ? '<span style="color:var(--acento2)">⚠ las fotos sin GPS pueden no alinearse</span>' : '✔'}`;
+      const det = $('[data-fdet]', s); det.hidden = !fotosLista.length;
+      $('summary', det).textContent = `Ver / quitar fotos (${fotosLista.length})`;
+      const btn = 'border:0;background:none;cursor:pointer;font-size:14px;line-height:1;padding:0 6px 0 0';
+      $('[data-flista]', s).innerHTML = fotosLista.map((f, i) => ex.has(f.nombre)
+        ? `<div style="margin:1px 0"><button type="button" data-fq="${i}" title="Volver a usar esta foto" style="${btn};color:var(--acento2)">↺</button><s class="tenue">${esc(f.nombre)}</s></div>`
+        : `<div style="margin:1px 0"><button type="button" data-fq="${i}" title="Quitar esta foto" style="${btn};color:#e5484d">✕</button>${esc(f.nombre)}${f.gps ? '' : ' <span class="tenue">· sin GPS</span>'}</div>`).join('')
+        + (ex.size ? `<div style="margin-top:4px"><a href="#" data-fq="todas" class="tenue">Volver a usar todas</a></div>` : '');
+      $$('[data-fq]', s).forEach(b => b.onclick = ev => {
+        ev.preventDefault(); const c = $('[data-c=carpeta]', s).value.trim(); const e2 = excl(); const k = b.dataset.fq;
+        if (k === 'todas') e2.clear(); else { const nm = fotosLista[+k].nombre; e2.has(nm) ? e2.delete(nm) : e2.add(nm); }
+        if (e2.size) exclTodas[c] = [...e2]; else delete exclTodas[c];
+        guardarPref('fotos_excl', exclTodas); pintarFotos();
+      });
+      E.fotos = usadas.filter(f => f.xy).map(f => f.xy); pintarVectores();
+    };
     const infoFotos = async (carp) => {
       $('[data-info]', s).innerHTML = '<span class="tenue">Leyendo GPS de las fotos…</span>';
       try {
         const r = await post('/api/odm/fotos', { carpeta: carp });
-        $('[data-info]', s).innerHTML = `<b>${r.n}</b> fotos · <b>${r.con_gps}</b> con GPS ${r.con_gps < r.n ? '<span style="color:var(--acento2)">⚠ las fotos sin GPS pueden no alinearse</span>' : '✔'}`;
+        fotosLista = r.lista || [];
         if (!$('[data-c=nombre]', s).value) $('[data-c=nombre]', s).value = r.nombre;
-        E.fotos = r.puntos; pintarVectores();
-        if (r.puntos.length) { cambiarVista('mapa'); mapa.irA(r.puntos); }
+        pintarFotos();
+        if (E.fotos.length) { cambiarVista('mapa'); mapa.irA(E.fotos); }
         guardar();
       } catch (e) { $('[data-info]', s).textContent = e.message; }
     };
@@ -856,6 +888,7 @@ const PANELES = {
     if (o.carpeta && E.fotos === null) infoFotos(o.carpeta);
     $('[data-go]', s).onclick = () => {
       const r = val(); if (!r.carpeta) return aviso('Elige la carpeta de fotos', 'error');
+      r.excluir = [...excl()];
       lanzar(post('/api/odm/procesar', r), (res) => {
         E.ortoId = res?.orto || ultimo(E.estado.ortos)?.id; $('#selOrto').value = E.ortoId; mapa.ortofoto(orto());
         if (res?.orto) { const oo = orto(); if (oo) mapa.encuadrar([oo.extent[0], oo.extent[2], oo.extent[1], oo.extent[3]]);

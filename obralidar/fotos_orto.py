@@ -90,8 +90,10 @@ def leer_foto(ruta) -> Foto | None:
                 _xmp(raw, "GimbalPitchDegree"), float(f35) if f35 else None)
 
 
-def listar(carpeta):
-    return sorted(str(p) for p in Path(carpeta).iterdir() if p.suffix.lower() in EXT and p.is_file())
+def listar(carpeta, excluir=()):
+    """Fotos de la carpeta, sin las que la usuaria quitó (por nombre de archivo)."""
+    excl = set(excluir or ())
+    return sorted(str(p) for p in Path(carpeta).iterdir() if p.suffix.lower() in EXT and p.is_file() and p.name not in excl)
 
 
 # ============================================================================ geometría
@@ -117,7 +119,7 @@ def esquinas(f: Foto, p=None):
 
 # ============================================================================ proceso
 def procesar(carpeta, salida, crs=None, gsd_salida=None, lado_proceso=1600, max_fotos=None,
-             progreso=None, cancelar=None, log=print):
+             progreso=None, cancelar=None, log=print, excluir=()):
     """Genera la ortofoto. Devuelve dict con ruta, resolución, estadísticas."""
     import cv2
     from pyproj import CRS, Transformer
@@ -127,7 +129,7 @@ def procesar(carpeta, salida, crs=None, gsd_salida=None, lado_proceso=1600, max_
     t0 = time.time()
 
     # ---- 1. metadatos
-    rutas = listar(carpeta)
+    rutas = listar(carpeta, excluir)
     if max_fotos:
         rutas = rutas[:max_fotos]
     fotos, sin_gps, oblicuas = [], 0, 0

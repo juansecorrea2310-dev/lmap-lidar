@@ -39,7 +39,7 @@ def _altitud_gps(ruta):
 
 
 def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salida=None, trabajo=None,
-             progreso=None, cancelar=None, log=print, reusar=False):
+             progreso=None, cancelar=None, log=print, reusar=False, excluir=()):
     import pycolmap
     from pyproj import CRS, Transformer
     prog = progreso or (lambda f, m: None)
@@ -55,7 +55,9 @@ def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salid
     # ---------------------------------------------------------------- fotos
     prog(0.01, "Leyendo fotos…")
     fotos = {}
-    for r in listar(carpeta):
+    if excluir:
+        log(f"{len(set(excluir))} fotos quitadas a mano no se usan")
+    for r in listar(carpeta, excluir):
         try:
             f = leer_foto(r)
         except Exception:
