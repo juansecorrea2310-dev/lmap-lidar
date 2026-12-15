@@ -224,8 +224,8 @@ def importar_vuelo(ruta: str = Body(""), rutas: list = Body(None), nombre: str =
     fecha = fecha or _fecha_archivo(lista[0])
     crs_manual = crs_wkt(epsg) if epsg else None
 
-    def tarea(progreso, cancelar, log):
-        n = leer_nube(ruta, res, max_puntos, progreso=lambda f, m: progreso(f * (0.75 if terreno else 1), m),
+    def tarea(progreso, cancelar, log, mapa):
+        n = leer_nube(ruta, res, max_puntos, mapa=mapa, progreso=lambda f, m: progreso(f * (0.75 if terreno else 1), m),
                       cancelar=cancelar, crs_manual=crs_manual)
         if n.crs is None and p.meta.get("crs"):
             n.crs = p.meta["crs"]
@@ -311,11 +311,11 @@ def reclasificar(vid: str):
         raise HTTPException(400, f"No se encuentra el archivo original de la nube: {falta[0]}")
     sels = list(v.get("clasif_manual") or [])
 
-    def tarea(progreso, cancelar, log):
+    def tarea(progreso, cancelar, log, mapa):
         n_ant = p.nube(vid)
         res = v.get("res") or (v.get("params") or {}).get("res", 0.5)
         maxp = int((v.get("params") or {}).get("max_puntos") or max(v.get("n_muestra") or 0, 1_000_000))
-        n = leer_nube(v["ruta_nube"], res, maxp, progreso=lambda f, m: progreso(0.75 * f, m), cancelar=cancelar,
+        n = leer_nube(v["ruta_nube"], res, maxp, mapa=mapa, progreso=lambda f, m: progreso(0.75 * f, m), cancelar=cancelar,
                       crs_manual=(n_ant.crs if n_ant else None) or p.meta.get("crs"),
                       selecciones=sels, origen=p.meta["origen"])
         p.actualizar_nube(vid, n)
@@ -1184,12 +1184,12 @@ def _orto_lmap(p: Proyecto, cfg, nombre, fecha, n):
     base.mkdir(parents=True, exist_ok=True)
     salida, salida_dsm = base / f"{nombre}.tif", base / f"{nombre}_dsm.tif"
 
-    def tarea(progreso, cancelar, log):
+    def tarea(progreso, cancelar, log, mapa):
         r = None
         try:
             from ..fotogrametria import procesar as procesar_3d
             log("Motor 3D: reconstrucción fotogramétrica (corrige pendientes y lente)")
-            r = procesar_3d(cfg["carpeta"], salida, salida_dsm, crs=p.meta.get("crs"), nivel=nivel, gsd_salida=gsd,
+            r = procesar_3d(cfg["carpeta"], salida, salida_dsm, mapa=mapa, crs=p.meta.get("crs"), nivel=nivel, gsd_salida=gsd,
                             excluir=cfg.get("excluir") or (),
                             progreso=lambda f, m: progreso(0.9 * f, m), cancelar=cancelar, log=log)
         except Exception as e:  # noqa: BLE001
@@ -1282,8 +1282,8 @@ def video3d_procesar(cfg: dict = Body(...)):
     laz = destino / f"{nombre}_{nuevo_id()}.laz"
     origen = p.meta.get("origen") or [0.0, 0.0, 0.0]
 
-    def tarea(progreso, cancelar, log):
-        r = procesar_video(videos if nv > 1 else videos[0], laz, crs, nivel=nivel,
+    def tarea(progreso, cancelar, log, mapa):
+        r = procesar_video(videos if nv > 1 else videos[0], laz, crs, mapa=mapa, nivel=nivel,
                            progreso=lambda f, m: progreso(0.92 * f, m),
                            cancelar=cancelar, log=log, origen_local=origen)
         progreso(0.94, "Cargando el modelo 3D en la obra…")

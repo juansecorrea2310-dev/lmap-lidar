@@ -39,7 +39,7 @@ def _altitud_gps(ruta):
 
 
 def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salida=None, trabajo=None,
-             progreso=None, cancelar=None, log=print, reusar=False, excluir=()):
+             progreso=None, cancelar=None, log=print, reusar=False, excluir=(), mapa=None):
     import pycolmap
     from pyproj import CRS, Transformer
     prog = progreso or (lambda f, m: None)
@@ -82,6 +82,14 @@ def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salid
     lado, npts = CALIDAD.get(nivel, CALIDAD[1])
     db = trabajo / "fotos.db"
     nombres = sorted(fotos)
+    from .vigia import vigilar
+    estado = {n: 0 for n in nombres}      # 0 pendiente, 1 en proceso, 2 ubicada, 3 no ubicada
+
+    def pub():
+        if mapa:
+            mapa([[round(float(gps[n][0]), 2), round(float(gps[n][1]), 2), estado[n]] for n in nombres])
+    pub()
+    N = len(nombres)
 
     if previo:
         rec = pycolmap.Reconstruction(trabajo / "sparse" / "0")
@@ -92,8 +100,13 @@ def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salid
         ro = pycolmap.ImageReaderOptions(); ro.camera_model = "OPENCV"
         eo = pycolmap.FeatureExtractionOptions(); eo.max_image_size = lado; eo.sift.max_num_features = npts
         eo.num_threads = max(1, os.cpu_count() or 2)
-        pycolmap.extract_features(db, carpeta, image_names=nombres, camera_mode=pycolmap.CameraMode.AUTO,
-                                  reader_options=ro, extraction_options=eo)
+        def av_ext(f, n):
+            for k in nombres[:n]:
+                estado[k] = 1
+            pub(); prog(0.03 + 0.22 * f, f"Buscando puntos… {n}/{N} fotos")
+        with vigilar(db, "select count(*) from keypoints", N, av_ext):
+            pycolmap.extract_features(db, carpeta, image_names=nombres, camera_mode=pycolmap.CameraMode.AUTO,
+                                      reader_options=ro, extraction_options=eo)
         log(f"Puntos extraídos en {time.time()-t0:.0f} s")
         if canc():
             raise CanceladoOrto()
@@ -104,11 +117,13 @@ def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salid
         sp.max_distance = 3.0 * float(np.median([max(f.ancho, f.alto) for f in fotos.values()]) *
                                       np.median([(f.alt_rel or 80) * 43.27 / ((f.f35 or 24) * math.hypot(f.ancho, f.alto))
                                                  for f in fotos.values()]))
-        try:
-            pycolmap.match_spatial(db, pairing_options=sp)
-        except Exception as e:
-            log(f"Emparejamiento por GPS no disponible ({e}); se usa secuencial")
-            pycolmap.match_sequential(db)
+        with vigilar(db, "select count(*) from two_view_geometries", N * 12,
+                     lambda f, n: prog(0.25 + 0.15 * f, f"Emparejando fotos vecinas… {n:,} pares".replace(",", "."))):
+            try:
+                pycolmap.match_spatial(db, pairing_options=sp)
+            except Exception as e:
+                log(f"Emparejamiento por GPS no disponible ({e}); se usa secuencial")
+                pycolmap.match_sequential(db)
         log(f"Fotos emparejadas en {time.time()-t0:.0f} s")
         if canc():
             raise CanceladoOrto()
@@ -132,6 +147,11 @@ def procesar(carpeta, salida_orto, salida_dsm=None, crs=None, nivel=1, gsd_salid
             f"({time.time()-t0:.0f} s)")
         if canc():
             raise CanceladoOrto()
+
+    ub = {im.name for im in rec.images.values() if getattr(im, "has_pose", True)}
+    for k in nombres:
+        estado[k] = 2 if k in ub else 3
+    pub()
 
     # ---------------------------------------------------------------- 4. georreferenciar con el GPS
     prog(0.72, "Georreferenciando…")

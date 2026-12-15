@@ -25,12 +25,20 @@ class Trabajo:
         self.fin = None
         self.cancelar = False
         self._al_cancelar = None
+        self.mapa = None               # puntos para ver en el mapa mientras corre: [[x, y, estado], ...]
 
     def a_dict(self, con_log=False):
         d = {"id": self.id, "titulo": self.titulo, "tipo": self.tipo, "estado": self.estado,
              "progreso": round(self.progreso, 4), "mensaje": self.mensaje, "error": self.error,
              "creado": self.creado, "inicio": self.inicio, "fin": self.fin,
              "resultado": self.resultado if isinstance(self.resultado, (dict, list, str, int, float, type(None))) else None}
+        if self.estado == "corriendo" and self.inicio:
+            ya = time.time() - self.inicio
+            d["transcurrido"] = round(ya)
+            if self.progreso >= 0.08 and ya > 20:
+                d["falta"] = round(ya * (1 - self.progreso) / self.progreso)
+        if self.mapa is not None and self.estado in ("en cola", "corriendo"):
+            d["mapa"] = self.mapa
         if con_log:
             d["log"] = self.log[-400:]
         return d
@@ -69,6 +77,10 @@ class Gestor:
                 kw["progreso"] = progreso
             if "cancelar" in params:
                 kw["cancelar"] = lambda: t.cancelar
+            if "mapa" in params:
+                def mapa(puntos):
+                    t.mapa = puntos
+                kw["mapa"] = mapa
             if "log" in params:
                 def log(x):
                     t.log.append(str(x))

@@ -19,8 +19,17 @@ export class Mapa {
     this.capaMastiles = new ol.layer.Vector({ source: this.srcMastiles, zIndex: 8, style: (f) => this._estiloMastil(f) });
     this.capaFotos = new ol.layer.Vector({ source: this.srcFotos, zIndex: 7, style: new ol.style.Style({ image: new ol.style.Circle({ radius: 3.5, fill: new ol.style.Fill({ color: '#00e5ff' }), stroke: new ol.style.Stroke({ color: '#003844', width: 1 }) }) }) });
     this.capaDibujo = new ol.layer.Vector({ source: this.srcDibujo, zIndex: 9 });
+    // trabajos en curso (cuadros del video, fotos, zona leída de una nube) y mi ubicación
+    this.srcVivo = new ol.source.Vector(); this.srcYo = new ol.source.Vector();
+    const COL_VIVO = ['#8a94a6', '#ffd24d', '#2fd07a', '#ff4d6d'];
+    const estVivo = COL_VIVO.map(c => new ol.style.Style({ image: new ol.style.Circle({ radius: 3, fill: new ol.style.Fill({ color: c }), stroke: new ol.style.Stroke({ color: '#0b0f16', width: 1 }) }) }));
+    this.capaVivo = new ol.layer.Vector({ source: this.srcVivo, zIndex: 10, style: (f) => estVivo[f.get('e')] || estVivo[0] });
+    this.capaYo = new ol.layer.Vector({ source: this.srcYo, zIndex: 11, style: (f) => f.get('prec')
+      ? new ol.style.Style({ fill: new ol.style.Fill({ color: 'rgba(66,133,244,0.15)' }), stroke: new ol.style.Stroke({ color: 'rgba(66,133,244,0.6)', width: 1 }) })
+      : [new ol.style.Style({ image: new ol.style.Circle({ radius: 11, fill: new ol.style.Fill({ color: 'rgba(66,133,244,0.25)' }) }) }),
+         new ol.style.Style({ image: new ol.style.Circle({ radius: 6.5, fill: new ol.style.Fill({ color: '#4285f4' }), stroke: new ol.style.Stroke({ color: '#fff', width: 2.5 }) }) })] });
     this.mapa = new ol.Map({
-      target: el, layers: [this.capaFondo, this.capaOrto, this.capaModelo, this.capaRes, this.capaGruas, this.capaFotos, this.capaMastiles, this.capaDibujo],
+      target: el, layers: [this.capaFondo, this.capaOrto, this.capaModelo, this.capaRes, this.capaGruas, this.capaFotos, this.capaMastiles, this.capaDibujo, this.capaVivo, this.capaYo],
       controls: ol.control.defaults.defaults({ attributionOptions: { collapsible: true } }).extend([new ol.control.ScaleLine({ units: 'metric' })]),
       view: new ol.View({ center: [0, 0], zoom: 2 }),
     });
@@ -180,6 +189,22 @@ export class Mapa {
   fotos(pts) {
     this.srcFotos.clear();
     (pts || []).forEach(p => this.srcFotos.addFeature(new ol.Feature(new ol.geom.Point(p))));
+  }
+
+  vivo(pts) {
+    this.srcVivo.clear();
+    if (!pts || !pts.length) return;
+    this.srcVivo.addFeatures(pts.map(p => { const f = new ol.Feature(new ol.geom.Point([p[0], p[1]])); f.set('e', p[2]); return f; }));
+  }
+
+  // mi ubicación (GPS del equipo): punto azul + círculo de precisión
+  yo(lon, lat, precision, centrar) {
+    this.srcYo.clear();
+    if (lon == null) return;
+    const c = ol.proj.fromLonLat([lon, lat], this.proj || 'EPSG:3857');
+    this.srcYo.addFeature(new ol.Feature(new ol.geom.Point(c)));
+    if (precision) { const f = new ol.Feature(new ol.geom.Circle(c, precision)); f.set('prec', true); this.srcYo.addFeature(f); }
+    if (centrar) this.encuadrar(ol.extent.buffer(ol.extent.boundingExtent([c]), Math.max(40, precision || 0)), 60);
   }
 
   visibles({ res, gruas, fotos }) { this.capaRes.setVisible(res); this.capaGruas.setVisible(gruas); this.capaMastiles.setVisible(gruas); this.capaFotos.setVisible(fotos); }

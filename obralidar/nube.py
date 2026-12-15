@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+import time
+
 import numpy as np
 from scipy import ndimage
 from scipy.interpolate import griddata
@@ -94,10 +96,20 @@ def partes_nube(ruta) -> list[str]:
     return [r for r in str(ruta).split(SEP_PARTES) if r]
 
 
+def _cobertura(cnt, nf, nc, x0, y0, res, lado=70):
+    """Zona ya leída, para verla en el mapa mientras carga: centros de bloques con puntos."""
+    k = max(1, int(np.ceil(max(nf, nc) / lado)))
+    a = np.zeros(((nf + k - 1) // k * k, (nc + k - 1) // k * k), bool)
+    a[:nf, :nc] = cnt.reshape(nf, nc) > 0
+    b = a.reshape(a.shape[0] // k, k, a.shape[1] // k, k).any(axis=(1, 3))
+    r, c = np.nonzero(b)
+    return [[round(float(x0 + (cc + 0.5) * k * res), 2), round(float(y0 - (rr + 0.5) * k * res), 2), 2] for rr, cc in zip(r, c)]
+
+
 def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
               progreso: Callable[[float, str], None] | None = None,
               cancelar: Callable[[], bool] | None = None,
-              crs_manual: str | None = None, selecciones=None, origen=None) -> Nube:
+              crs_manual: str | None = None, selecciones=None, origen=None, mapa=None) -> Nube:
     """Lee un LAS/LAZ completo por bloques.
 
     - Las rejillas (DSM, mínimo, suelo) usan TODOS los puntos.
@@ -130,6 +142,7 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
     zman_g = np.full(nf * nc, np.inf, np.float32) if selecciones else None
     hay_manual = False
     cnt = np.zeros(nf * nc, np.int32)
+    ult_mapa = [0.0]
     dims = set.intersection(*[set(c.point_format.dimension_names) for c in cabeceras])
     tiene_rgb = "red" in dims
     p = min(1.0, max_puntos / max(n_total, 1))
@@ -186,6 +199,9 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
             leidos += len(x)
             parte = f" (parte {k_ + 1} de {len(rutas)})" if len(rutas) > 1 else ""
             prog(0.9 * leidos / max(n_total, 1), f"Leyendo puntos… {leidos/1e6:.1f} de {n_total/1e6:.1f} M{parte}")
+            if mapa and time.time() - ult_mapa[0] > 2:
+                ult_mapa[0] = time.time()
+                mapa(_cobertura(cnt, nf, nc, x0, y0, res))
 
     def a_rej(g, vacio, nombre):
         a = g.reshape(nf, nc)

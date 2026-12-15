@@ -190,7 +190,7 @@ def _orientar_sin_gps(rec, reg):
 
 # ---------------------------------------------------------------- proceso completo
 def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, cancelar=None, log=print,
-             origen_local=(0.0, 0.0, 0.0)):
+             origen_local=(0.0, 0.0, 0.0), mapa=None):
     """`video` puede ser un archivo o una lista de archivos (varios videos de la misma obra → un solo modelo)."""
     import pycolmap
     from pyproj import Transformer
@@ -242,6 +242,17 @@ def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, c
             if nv > 1:
                 log("⚠ Sin GPS, los videos solo se unen si se ven partes comunes de la obra; si no, queda el más grande.")
 
+        # mapa en vivo: dónde está cada cuadro (0 pendiente, 1 en proceso, 2 ubicado, 3 no ubicado)
+        from .vigia import vigilar
+        orden = sorted(f"{sub}/{Path(r).name}" for r, _, sub in cuadros)
+        estado = {n: 0 for n in orden}
+
+        def pub():
+            if mapa and gps:
+                mapa([[round(float(gps[n][0]), 2), round(float(gps[n][1]), 2), estado[n]] for n in orden if n in gps])
+        pub()
+        N = len(orden)
+
         # reconstrucción
         prog(0.15, "Buscando puntos en los cuadros…")
         bd = trabajo / "bd.db"
@@ -250,44 +261,64 @@ def procesar(video, salida_laz, crs, nivel=1, max_cuadros=None, progreso=None, c
         ext.max_image_size = lado
         ext.sift.max_num_features = {0: 6000, 1: 8000, 2: 12000}.get(nivel, 8000)
         ro = pycolmap.ImageReaderOptions(); ro.camera_model = "OPENCV"
-        pycolmap.extract_features(bd, trabajo / "cuadros",
-                                  camera_mode=pycolmap.CameraMode.SINGLE if nv == 1 else pycolmap.CameraMode.PER_FOLDER,
-                                  reader_options=ro, extraction_options=ext)
+        def av_ext(f, n):
+            for k in orden[:n]:
+                estado[k] = 1
+            pub(); prog(0.15 + 0.15 * f, f"Buscando puntos en los cuadros… {n}/{N}")
+        with vigilar(bd, "select count(*) from keypoints", N, av_ext):
+            pycolmap.extract_features(bd, trabajo / "cuadros",
+                                      camera_mode=pycolmap.CameraMode.SINGLE if nv == 1 else pycolmap.CameraMode.PER_FOLDER,
+                                      reader_options=ro, extraction_options=ext)
         if canc():
             raise Cancelado()
         prog(0.30, "Emparejando cuadros…")
         sq = pycolmap.SequentialPairingOptions(); sq.overlap = 12; sq.loop_detection = False
-        pycolmap.match_sequential(bd, pairing_options=sq)
-        if geo:
-            # además, cuadros cercanos según el GPS del video: une las pasadas entre sí (si no, se "abren")
-            try:
-                db = pycolmap.Database.open(str(bd))
-                for im in db.read_all_images():
-                    if im.name in geo:
-                        pp = pycolmap.PosePrior()
-                        pp.position = np.array(geo[im.name], float)
-                        pp.coordinate_system = pycolmap.PosePriorCoordinateSystem.WGS84
-                        pp.corr_data_id = im.data_id
-                        db.write_pose_prior(pp)
-                db.close()
-                alt_vuelo = float(np.median([g[2] for g in gps.values()]) - np.percentile([g[2] for g in gps.values()], 5)) or 50
-                sp = pycolmap.SpatialPairingOptions(); sp.max_num_neighbors = 25
-                sp.max_distance = max(40.0, 1.5 * abs(alt_vuelo) + 40)
-                pycolmap.match_spatial(bd, pairing_options=sp)
-                log("Cuadros emparejados también por GPS (une las pasadas)")
-            except Exception as e:  # noqa: BLE001
-                log(f"(emparejado por GPS no disponible: {e})")
+        # pares esperados: ~12 vecinos en orden + (con GPS) hasta 25 cercanos, muchos repetidos
+        esperados = N * 12 + (N * 14 if geo else 0)
+        vig = vigilar(bd, "select count(*) from two_view_geometries", esperados,
+                      lambda f, n: prog(0.30 + 0.10 * f, f"Emparejando cuadros… {n:,} pares".replace(",", ".")))
+        with vig:
+            pycolmap.match_sequential(bd, pairing_options=sq)
+            if geo:
+                # además, cuadros cercanos según el GPS del video: une las pasadas entre sí (si no, se "abren")
+                try:
+                    db = pycolmap.Database.open(str(bd))
+                    for im in db.read_all_images():
+                        if im.name in geo:
+                            pp = pycolmap.PosePrior()
+                            pp.position = np.array(geo[im.name], float)
+                            pp.coordinate_system = pycolmap.PosePriorCoordinateSystem.WGS84
+                            pp.corr_data_id = im.data_id
+                            db.write_pose_prior(pp)
+                    db.close()
+                    alt_vuelo = float(np.median([g[2] for g in gps.values()]) - np.percentile([g[2] for g in gps.values()], 5)) or 50
+                    sp = pycolmap.SpatialPairingOptions(); sp.max_num_neighbors = 25
+                    sp.max_distance = max(40.0, 1.5 * abs(alt_vuelo) + 40)
+                    pycolmap.match_spatial(bd, pairing_options=sp)
+                    log("Cuadros emparejados también por GPS (une las pasadas)")
+                except Exception as e:  # noqa: BLE001
+                    log(f"(emparejado por GPS no disponible: {e})")
         if canc():
             raise Cancelado()
         prog(0.40, "Reconstruyendo en 3D…")
         mp = pycolmap.IncrementalPipelineOptions(); mp.multiple_models = False
         if geo:
             mp.use_prior_position = True
-        modelos = pycolmap.incremental_mapping(bd, trabajo / "cuadros", trabajo / "sparse", options=mp)
+        n_reg = [0]
+
+        def siguiente():
+            n_reg[0] += 1
+            prog(0.40 + 0.20 * min(1.0, n_reg[0] / N), f"Reconstruyendo en 3D… {min(n_reg[0], N)}/{N} cuadros ubicados")
+        modelos = pycolmap.incremental_mapping(bd, trabajo / "cuadros", trabajo / "sparse", options=mp,
+                                               next_image_callback=siguiente)
         if not modelos:
             raise RuntimeError("No se pudo reconstruir: el video necesita movimiento suave y buena textura")
         rec = max(modelos.values(), key=lambda r: r.num_reg_images())
         reg = [im for im in rec.images.values() if getattr(im, "has_pose", True)]
+        ub = {im.name for im in reg}
+        for k in orden:
+            estado[k] = 2 if k in ub else 3
+        pub()
         log(f"Reconstrucción: {len(reg)} de {len(cuadros)} cuadros ubicados, {rec.num_points3D():,} puntos".replace(",", "."))
 
         centro = np.zeros(3)

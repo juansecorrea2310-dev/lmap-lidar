@@ -200,6 +200,16 @@ async function actualizarModelo() {
 // =========================================================================== mapa y herramientas
 function crearMapa() {
   let tConsulta = null, ultimoPt = null;
+  let yoW = null, yoPrimero = true;
+  setTimeout(() => $('#btYo').onclick = () => {
+    if (yoW != null) { navigator.geolocation.clearWatch(yoW); yoW = null; mapa.yo(null); $('#btYo').classList.remove('prim'); return; }
+    if (!navigator.geolocation) return aviso('Este equipo no permite saber la ubicación', 'error');
+    $('#btYo').classList.add('prim'); yoPrimero = true; aviso('Buscando tu ubicación…', '', 3000);
+    yoW = navigator.geolocation.watchPosition(
+      p => { mapa.yo(p.coords.longitude, p.coords.latitude, p.coords.accuracy, yoPrimero); if (yoPrimero) aviso(`Estás aquí · precisión ±${Math.round(p.coords.accuracy)} m`, 'ok', 5000); yoPrimero = false; },
+      e => { aviso(e.code === 1 ? 'Permiso de ubicación negado: actívalo en Windows (Configuración → Privacidad → Ubicación)' : 'No se pudo obtener la ubicación (sin GPS ni red)', 'error', 8000); navigator.geolocation.clearWatch(yoW); yoW = null; $('#btYo').classList.remove('prim'); },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+  }, 0);
   mapa = new Mapa($('#mapa'), {
     alMover: (c) => {
       ultimoPt = c;
@@ -547,19 +557,38 @@ async function sondearTrabajos(ya = false) {
   } catch (e) { tSondeo = setTimeout(sondearTrabajos, 5000); }
 }
 
+const durac = s => s == null ? '' : s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+const tiempoTrab = t => t.transcurrido == null ? '' : `${durac(t.transcurrido)}${t.falta != null ? ` · faltan ≈ ${durac(t.falta)}` : ''}`;
+const vistoVivo = new Set();
+function pintarVivo(act) {
+  if (typeof mapa === 'undefined' || !mapa) return;
+  const conMapa = act.filter(t => t.mapa && t.mapa.length);
+  mapa.vivo(conMapa.flatMap(t => t.mapa));
+  for (const t of conMapa) if (!vistoVivo.has(t.id)) { vistoVivo.add(t.id); if (E.vista === 'mapa') mapa.irA(t.mapa.map(p => [p[0], p[1]])); }
+  const l = $('#leyVivo');
+  if (conMapa.length) {
+    const n = [0, 0, 0, 0]; conMapa.forEach(t => t.mapa.forEach(p => n[p[2]]++));
+    l.hidden = false;
+    l.innerHTML = `<b>${esc(conMapa[0].titulo)}</b> · ${Math.round(conMapa[0].progreso * 100)}%<div class="chico" style="margin-top:4px">`
+      + [['#8a94a6', 'pendiente', 0], ['#ffd24d', 'en proceso', 1], ['#2fd07a', 'listo', 2], ['#ff4d6d', 'no se pudo ubicar', 3]]
+        .filter(x => n[x[2]]).map(([c, tx, i]) => `<span style="color:${c}">●</span> ${tx} ${n[i]}`).join(' &nbsp; ') + '</div>';
+  } else l.hidden = true;
+}
+
 function pintarTrabajos() {
   const act = E.trabajos.filter(t => ['en cola', 'corriendo'].includes(t.estado));
+  pintarVivo(act);
   const ind = $('#indTrab');
   if (act.length) {
     const t = act.find(t => t.estado === 'corriendo') || act[0];
-    ind.innerHTML = `<div class="giro"></div><div style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(t.titulo)}</b> <span class="tenue">${Math.round(t.progreso * 100)}% ${esc(t.mensaje || '')}</span></div>${act.length > 1 ? `<span class="badge">+${act.length - 1}</span>` : ''}`;
+    ind.innerHTML = `<div class="giro"></div><div style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(t.titulo)}</b> <span class="tenue">${Math.round(t.progreso * 100)}% ${esc(t.mensaje || '')}${t.falta != null ? ` · faltan ≈ ${durac(t.falta)}` : ''}</span></div>${act.length > 1 ? `<span class="badge">+${act.length - 1}</span>` : ''}`;
   } else ind.innerHTML = `<span class="tenue">${E.trabajos.length ? 'Trabajos ✓' : 'Sin trabajos'}</span>`;
   const caj = $('#cajonTrab');
   if (!caj.hidden) {
     caj.innerHTML = '<div class="fila esp" style="margin-bottom:6px"><b>Trabajos</b><button class="btn chico" data-c>Cerrar</button></div>' +
       (E.trabajos.length ? '' : '<div class="tenue">Nada por aquí.</div>') +
       E.trabajos.slice(0, 25).map(t => `<div class="trab ${t.estado}"><div class="fila esp"><span class="tit">${esc(t.titulo)}</span><span class="badge ${t.estado === 'listo' ? 'ok' : ''}">${t.estado}</span></div>
-        ${['en cola', 'corriendo'].includes(t.estado) ? `<div class="prog"><div style="width:${t.progreso * 100}%"></div></div><div class="fila esp chico tenue"><span>${esc(t.mensaje || '')}</span><span>
+        ${['en cola', 'corriendo'].includes(t.estado) ? `<div class="prog"><div style="width:${t.progreso * 100}%"></div></div><div class="fila esp chico tenue"><span><b>${Math.round(t.progreso * 100)}%</b> ${esc(t.mensaje || '')}${t.transcurrido != null ? `<br>⏱ ${tiempoTrab(t)}` : ''}</span><span>
         <button class="btn chico" data-log="${t.id}">Registro</button> <button class="btn chico peligro" data-x="${t.id}">Detener</button></span></div>`
         : `<div class="fila esp chico tenue"><span>${t.error ? esc(t.error) : ''}</span><button class="btn chico" data-log="${t.id}">Registro</button></div>`}</div>`).join('');
     $('[data-c]', caj).onclick = () => caj.hidden = true;
@@ -1029,7 +1058,7 @@ const PANELES = {
     };
     const t = E.trabajos.find(t => t.tipo === 'odm' && ['en cola', 'corriendo'].includes(t.estado));
     if (t) {
-      $('[data-prog]', s).innerHTML = `<div class="fila esp"><b>${esc(t.titulo)}</b><span>${Math.round(t.progreso * 100)}%</span></div><div class="prog"><div style="width:${t.progreso * 100}%"></div></div>
+      $('[data-prog]', s).innerHTML = `<div class="fila esp"><b>${esc(t.titulo)}</b><span>${Math.round(t.progreso * 100)}%${t.transcurrido != null ? ` · ${tiempoTrab(t)}` : ''}</span></div><div class="prog"><div style="width:${t.progreso * 100}%"></div></div>
         <div class="fila esp chico tenue"><span>${esc(t.mensaje)}</span><span><button class="btn chico" data-l>Registro</button> <button class="btn chico peligro" data-x>Detener</button></span></div>`;
       $('[data-l]', s).onclick = () => verLog(t.id);
       $('[data-x]', s).onclick = () => post(`/api/trabajos/${t.id}/cancelar`).then(() => sondearTrabajos(true));
