@@ -138,6 +138,58 @@ const ultimo = (l) => l.length ? l[l.length - 1] : null;
 const vuelo = () => E.estado?.vuelos.find(v => v.id === E.vueloId);
 const orto = () => E.estado?.ortos.find(o => o.id === E.ortoId);
 
+// ---------------- etiquetas de coordenadas: listar, renombrar, borrar y guardar
+function seccionEtiquetas(c) {
+  const et = E.estado.resultados.filter(r => r.tipo === 'etiqueta');
+  const s = h(`<div class="seccion"><h3>Etiquetas (${et.length})</h3>
+    ${et.length ? `<div class="chico" style="max-height:220px;overflow:auto">${et.map(r => `<div class="fila esp" style="gap:6px;padding:3px 0;border-bottom:1px solid var(--borde)">
+      <span class="mono" style="font-size:11.5px"><b>${esc(r.descripcion || `P${r.numero || ''}`)}</b> N ${num(r.xyz?.[1], 3)} · E ${num(r.xyz?.[0], 3)}${r.xyz?.[2] != null ? ` · Z ${num(r.xyz[2], 3)}` : ''}</span>
+      <span style="white-space:nowrap"><button class="btn chico" data-ren="${r.id}" title="Nombre / descripción">✎</button><button class="btn chico" data-ir="${r.id}" title="Ver en el mapa">◎</button><button class="btn chico peligro" data-del="${r.id}" title="Borrar">✕</button></span></div>`).join('')}</div>
+      <div class="fila" style="gap:6px;margin-top:8px;flex-wrap:wrap"><button class="btn chico" data-g="csv">Guardar CSV (PNEZD)</button><button class="btn chico" data-g="txt">Guardar TXT</button><button class="btn chico" data-g="dxf">Guardar DXF</button><button class="btn chico peligro" data-todas>Borrar todas</button></div>`
+      : '<div class="ayuda">Con la herramienta <b>Etiqueta (E)</b>, en la planta o en el 3D, marcas Norte, Este y cota donde hagas clic.</div>'}</div>`);
+  $$('[data-del]', s).forEach(b => b.onclick = () => del(`/api/resultados/${b.dataset.del}`).then(refrescar).catch(fallo));
+  $$('[data-ren]', s).forEach(b => b.onclick = async () => { const r = et.find(x => x.id === b.dataset.ren); const n = await preguntar('Nombre de la etiqueta', 'Nombre o descripción (sale en el CSV y el DXF):', r.descripcion || `P${r.numero || ''}`); if (n) patch(`/api/resultados/${r.id}`, { descripcion: n }).then(refrescar).catch(fallo); });
+  $$('[data-ir]', s).forEach(b => b.onclick = () => { const r = et.find(x => x.id === b.dataset.ir); if (E.vista !== 'mapa') cambiarVista('mapa'); mapa.irA([r.geometria[0]]); });
+  $$('[data-g]', s).forEach(b => b.onclick = () => descargar(`/api/exportar/etiquetas?formato=${b.dataset.g}`));
+  $('[data-todas]', s)?.addEventListener('click', async () => { if (await confirmar('Borrar todas las etiquetas', `Se borran las <b>${et.length}</b> etiquetas.`)) del('/api/etiquetas').then(refrescar).catch(fallo); });
+  c.appendChild(s);
+}
+
+// ---------------- ajustar la nube a un punto conocido (coordenadas y/o cota)
+async function ajustarVuelo(v) {
+  const et = E.estado.resultados.filter(r => r.tipo === 'etiqueta' && r.vuelo === v.id && r.xyz && r.xyz[2] != null);
+  const a = v.ajuste || [0, 0, 0];
+  const cu = h(`<div>
+    <div class="ayuda" style="margin-bottom:8px">Pon una <b>etiqueta</b> (E) sobre un punto que conozcas (mojón, BM, esquina de placa), elígela aquí y escribe sus coordenadas reales. Toda la nube, el terreno, las medidas y las etiquetas de este vuelo se mueven lo mismo.</div>
+    <div class="rejilla2"><label>Punto medido</label><select data-et>${et.length ? et.map(r => `<option value="${r.id}">${esc(r.descripcion || `P${r.numero || ''}`)} · N ${num(r.xyz[1], 3)} · E ${num(r.xyz[0], 3)} · Z ${num(r.xyz[2], 3)}</option>`).join('') : '<option value="">(sin etiquetas: escribe el desplazamiento abajo)</option>'}</select>
+      <label>Norte real</label><input type="number" step="0.001" data-k="n" placeholder="vacío = no mover en Norte">
+      <label>Este real</label><input type="number" step="0.001" data-k="e" placeholder="vacío = no mover en Este">
+      <label>Cota real</label><input type="number" step="0.001" data-k="z" placeholder="vacío = no mover en cota"></div>
+    <div class="tenue chico" style="margin:10px 0 4px">… o el desplazamiento directo (m):</div>
+    <div class="fila" style="gap:6px"><span>ΔE</span><input type="number" step="0.001" data-d="dx" value="0" style="width:80px"><span>ΔN</span><input type="number" step="0.001" data-d="dy" value="0" style="width:80px"><span>ΔZ</span><input type="number" step="0.001" data-d="dz" value="0" style="width:80px"></div>
+    <div class="chico" data-res style="margin-top:10px"></div>
+    ${a.some(x => x) ? `<div class="chico tenue" style="margin-top:6px">Ajuste ya aplicado a este vuelo: ΔE ${num(a[0], 3)} · ΔN ${num(a[1], 3)} · ΔZ ${num(a[2], 3)} m</div>` : ''}</div>`);
+  const calc = () => {
+    const r = E.estado.resultados.find(x => x.id === $('[data-et]', cu).value);
+    const k = (n) => $(`[data-k=${n}]`, cu).value.trim();
+    let d = ['dx', 'dy', 'dz'].map(n => Number($(`[data-d=${n}]`, cu).value) || 0);
+    if (r && (k('n') || k('e') || k('z'))) d = [k('e') ? Number(k('e')) - r.xyz[0] : 0, k('n') ? Number(k('n')) - r.xyz[1] : 0, k('z') ? Number(k('z')) - r.xyz[2] : 0];
+    $('[data-res]', cu).innerHTML = `Se moverá: <b>ΔE ${num(d[0], 3)} · ΔN ${num(d[1], 3)} · ΔZ ${num(d[2], 3)} m</b>`;
+    return d;
+  };
+  $$('input,select', cu).forEach(i => i.oninput = calc); calc();
+  if (a.some(x => x)) { const b = h('<button class="btn chico" style="margin-top:6px">Quitar el ajuste (volver a las coordenadas originales)</button>'); cu.appendChild(b);
+    b.onclick = () => { $('[data-d=dx]', cu).value = -a[0]; $('[data-d=dy]', cu).value = -a[1]; $('[data-d=dz]', cu).value = -a[2]; ['n', 'e', 'z'].forEach(n => $(`[data-k=${n}]`, cu).value = ''); calc(); }; }
+  const ok = await modal({ titulo: `Ajustar ${v.nombre} a un punto conocido`, ancho: 520, cuerpo: cu, botones: [{ texto: 'Cancelar' }, { texto: 'Ajustar', clase: 'prim', valor: () => calc() }] });
+  if (!ok || ok === 'Cancelar') return;
+  if (!ok.some(x => Math.abs(x) > 1e-6)) return aviso('No hay nada que mover');
+  try {
+    const r = await post(`/api/vuelos/${v.id}/ajustar`, { dx: ok[0], dy: ok[1], dz: ok[2] });
+    E.clave3d = null; await refrescar(); actualizarModelo(); if (E.vista === '3d') cargar3D(true);
+    aviso(`Nube ajustada · ΔE ${num(ok[0], 3)} · ΔN ${num(ok[1], 3)} · ΔZ ${num(ok[2], 3)} m`, 'ok', 8000);
+  } catch (e) { fallo(e); }
+}
+
 function extras3d() {
   if (!E.tres || !E.estado) return;
   E.tres.extras(E.estado.resultados.filter(r => ['etiqueta', 'polilinea3d', 'distancia'].includes(r.tipo) && (!r.vuelo || r.vuelo === E.vueloId)), E.estado.meta.origen);
@@ -269,7 +321,7 @@ function crearMapa() {
   });
   // paleta de herramientas
   const herr = [['mano', 'Navegar (Esc)'], ['info', 'Consultar cota (I)'], ['etiqueta', 'Etiqueta de coordenadas y cota (E)'], null, ['distancia', 'Distancia (D)'], ['area', 'Área (A)'], ['perfil', 'Perfil / corte (P)'], ['polilinea3d', 'Polilínea 3D para Civil 3D (L)'],
-    ['poligono', 'Volumen (V)'], ['grua', 'Colocar grúa (G)'], null, ['encuadrar', 'Ver toda la obra'], ['camara', 'Guardar imagen de la vista (PNG georreferenciado)'], ['exportar', 'Exportar ortofoto (GeoTIFF, JPG, KMZ)']];
+    ['poligono', 'Volumen (V)'], null, ['encuadrar', 'Ver toda la obra'], ['camara', 'Guardar imagen de la vista (PNG georreferenciado)'], ['exportar', 'Exportar ortofoto (GeoTIFF, JPG, KMZ)']];
   const ph = $('#herr');
   for (const x of herr) {
     if (!x) { ph.appendChild(h('<div class="linea"></div>')); continue; }
@@ -300,7 +352,7 @@ function crearMapa() {
     if (k === 'escape') herramienta('mano');
     else if (k === 'backspace') { mapa.deshacerPunto(); e.preventDefault(); }
     else if (k === 'enter') mapa.terminar();
-    else if (E.vista === 'mapa' && { d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', g: 'grua', i: 'info', l: 'polilinea3d', e: 'etiqueta' }[k]) herramienta({ d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', g: 'grua', i: 'info', l: 'polilinea3d', e: 'etiqueta' }[k]);
+    else if (E.vista === 'mapa' && { d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', i: 'info', l: 'polilinea3d', e: 'etiqueta' }[k]) herramienta({ d: 'distancia', a: 'area', p: 'perfil', v: 'poligono', i: 'info', l: 'polilinea3d', e: 'etiqueta' }[k]);
   });
 }
 
@@ -686,7 +738,7 @@ async function verLog(id) {
 // =========================================================================== panel lateral
 const SECCIONES = [
   ['datos', 'Datos', 'datos'], ['terreno', 'Terreno', 'terreno'], ['medir', 'Medir', 'medir'], ['volumen', 'Volumen', 'volumen'],
-  ['comparar', 'Avance', 'comparar'], ['gruas', 'Grúas', 'grua'], ['orto', 'Ortofoto', 'orto'], ['informe', 'Informe', 'informe'],
+  ['comparar', 'Avance', 'comparar'], ['orto', 'Ortofoto', 'orto'], ['informe', 'Informe', 'informe'],
 ];
 function pintarRail() {
   const r = $('#rail'); r.innerHTML = '';
@@ -736,7 +788,7 @@ const PANELES = {
         <label>Puntos en memoria</label><select data-o="max">${sel([['2000000', '2 M'], ['4000000', '4 M (recomendado)'], ['8000000', '8 M'], ['15000000', '15 M (mucha RAM)']], String(op.max))}</select>
         <label>EPSG si falta</label><input type="text" data-o="epsg" value="${esc(op.epsg)}" placeholder="se usa el de la obra">
         <label></label><label class="ck"><input type="checkbox" data-o="terreno" ${op.terreno ? 'checked' : ''}>Calcular terreno al importar</label>
-      </div><div class="chico tenue" style="margin-top:6px">Los modelos, volúmenes y grúas usan <b>todos</b> los puntos; "en memoria" es solo para 3D y perfiles.</div></details></div>`));
+      </div><div class="chico tenue" style="margin-top:6px">Los modelos y volúmenes usan <b>todos</b> los puntos; "en memoria" es solo para 3D y perfiles.</div></details></div>`));
     $$('[data-o]', c).forEach(el => el.onchange = () => {
       const o = { res: Number($('[data-o=res]', c).value), max: Number($('[data-o=max]', c).value), epsg: $('[data-o=epsg]', c).value.trim(), terreno: $('[data-o=terreno]', c).checked };
       guardarPref('importar', o);
@@ -782,13 +834,14 @@ const PANELES = {
         <div class="fila chico tenue" style="margin-top:4px;flex-wrap:wrap;gap:6px"><input type="date" value="${esc(v.fecha || '')}" data-f style="padding:2px 6px">
         ${v.n_total ? `<span>${num(v.n_total / 1e6, 1)} M pts</span>` : ''}<span>celda ${num(v.res, 2)} m</span>
         ${v.tiene_dtm ? '<span class="badge ok">DTM</span>' : '<span class="badge">sin DTM</span>'}${v.tiene_rgb ? '<span class="badge">RGB</span>' : ''}</div>
-        <div class="acc"><button class="btn chico" data-a="act">Usar</button><button class="btn chico" data-a="ver">Encuadrar</button><button class="btn chico" data-a="ren">Renombrar</button>${v.n_total && st.ortos.length ? '<button class="btn chico" data-a="col">Colorear</button>' : ''}<button class="btn chico peligro" data-a="del">Quitar</button></div>
+        <div class="acc"><button class="btn chico" data-a="act">Usar</button><button class="btn chico" data-a="ver">Encuadrar</button><button class="btn chico" data-a="ren">Renombrar</button><button class="btn chico" data-a="aju" title="Mover toda la nube a coordenadas o cota conocidas">Ajustar</button>${v.n_total && st.ortos.length ? '<button class="btn chico" data-a="col">Colorear</button>' : ''}<button class="btn chico peligro" data-a="del">Quitar</button></div>
         ${v.coloreado_con ? `<div class="chico tenue" style="margin-top:4px">Color tomado de: ${esc(v.coloreado_con)}</div>` : ''}</div>`);
       $('[data-a=col]', el)?.addEventListener('click', () => colorearVuelo(v));
       $('[data-f]', el).onchange = (e) => patch(`/api/vuelos/${v.id}`, { fecha: e.target.value }).then(refrescar).catch(fallo);
       $('[data-a=act]', el).onclick = () => { E.vueloId = v.id; guardarPref('vuelo', v.id); sincronizar(); verPanel('datos', true); };
       $('[data-a=ver]', el).onclick = () => mapa.encuadrar([v.extent[0], v.extent[2], v.extent[1], v.extent[3]]);
       $('[data-a=ren]', el).onclick = async () => { const n = await preguntar('Renombrar vuelo', 'Nuevo nombre:', v.nombre); if (n) patch(`/api/vuelos/${v.id}`, { nombre: n }).then(refrescar).catch(fallo); };
+      $('[data-a=aju]', el).onclick = () => ajustarVuelo(v);
       $('[data-a=del]', el).onclick = async () => { if (await confirmar('Quitar vuelo', `¿Quitar <b>${esc(v.nombre)}</b> de la obra? El archivo original no se borra.`)) del(`/api/vuelos/${v.id}`).then(refrescar).catch(fallo); };
       $('.lista', sv).appendChild(el);
     }
@@ -828,7 +881,14 @@ const PANELES = {
       <label>Tolerancia</label><input type="number" data-p="dh0" value="${p.dh0}" step="0.05" min="0.05">
       <label></label><label class="ck"><input type="checkbox" data-p="usar_clase_las" ${p.usar_clase_las ? 'checked' : ''}>Usar el suelo clasificado del LAS ${v.trae_suelo ? '<span class="badge ok">lo trae</span>' : '<span class="badge">no trae</span>'}</label></div>
       <div class="ayuda" style="margin:8px 0">"Objeto más grande" debe superar la losa o el edificio más ancho (m). Sube la pendiente en laderas fuertes.</div>
-      <button class="btn prim" data-calc ${v.n_total ? '' : 'disabled'}>Calcular terreno (DTM)</button></div>`));
+      <div class="fila" style="gap:8px;flex-wrap:wrap"><button class="btn prim crece" data-calc ${v.n_total ? '' : 'disabled'}>Calcular terreno (DTM)</button>
+      ${(v.terrenos_prev || []).length ? `<button class="btn crece" data-rev title="Deshace el último cálculo de terreno">↶ Volver al anterior</button>` : ''}</div>
+      ${(v.terrenos_prev || []).length ? `<div class="chico tenue" style="margin-top:6px">Puedes volver atrás ${v.terrenos_prev.length} ${v.terrenos_prev.length === 1 ? 'vez' : 'veces'}. Último cálculo: ${esc(v.terrenos_prev.at(-1).fecha)}${v.terrenos_prev.at(-1).archivo ? '' : ' (antes no había terreno)'}.</div>` : ''}</div>`));
+    $('[data-rev]', c)?.addEventListener('click', async () => {
+      try { const r = await post(`/api/vuelos/${v.id}/terreno/revertir`, {}); E.clave3d = null; await refrescar(); actualizarModelo(); if (E.vista === '3d') cargar3D(true);
+        aviso(r.tiene_dtm ? 'Volviste al terreno anterior' : 'Terreno quitado: el vuelo queda como antes de calcularlo', 'ok', 6000); }
+      catch (e) { fallo(e); }
+    });
     $('[data-calc]', c).onclick = () => {
       const q = {}; $$('[data-p]', c).forEach(i => q[i.dataset.p] = i.type === 'checkbox' ? i.checked : Number(i.value));
       lanzar(post(`/api/vuelos/${v.id}/terreno`, q), () => {
@@ -876,10 +936,11 @@ const PANELES = {
       <button class="btn" data-h="info">${icono('info')} Consultar cota de un punto</button>
       <button class="btn" data-h="etiqueta">${icono('etiqueta')} Etiqueta de coordenadas y cota (E)</button></div>
       <div class="rejilla2" style="margin-top:10px"><label>Corredor del perfil</label><select data-ancho>${sel([['0.5', '0,5 m'], ['1', '1 m'], ['2', '2 m'], ['5', '5 m']], String(leerPref('anchoPerfil', 1)))}</select></div>
-      <div class="ayuda" style="margin-top:8px">Atajos en el mapa: <b>D</b> distancia · <b>A</b> área · <b>P</b> perfil · <b>V</b> volumen · <b>G</b> grúa · <b>I</b> cota · <b>Esc</b> cancelar · <b>Retroceso</b> borra el último punto.</div></div>`));
+      <div class="ayuda" style="margin-top:8px">Atajos en el mapa: <b>D</b> distancia · <b>A</b> área · <b>P</b> perfil · <b>V</b> volumen · <b>E</b> etiqueta · <b>I</b> cota · <b>Esc</b> cancelar · <b>Retroceso</b> borra el último punto.</div></div>`));
     $$('[data-h]', c).forEach(b => b.onclick = () => herramienta(b.dataset.h));
     $('[data-ancho]', c).onchange = (e) => guardarPref('anchoPerfil', Number(e.target.value));
-    listaResultados(c, ['distancia', 'area', 'perfil', 'etiqueta'], 'Medidas y etiquetas');
+    seccionEtiquetas(c);
+    listaResultados(c, ['distancia', 'area', 'perfil'], 'Medidas');
   },
 
   // ------------------------------------------------------------ VOLUMEN
@@ -1148,7 +1209,7 @@ const PANELES = {
 
   // ------------------------------------------------------------ INFORME
   informe(c) {
-    c.appendChild(h(`<div class="seccion"><h3>Informe</h3><div class="ayuda">El PDF incluye un plano (ortofoto o sombreado del vuelo activo) con medidas, volúmenes y grúas, y las tablas de todos los resultados.</div>
+    c.appendChild(h(`<div class="seccion"><h3>Informe</h3><div class="ayuda">El PDF incluye un plano (ortofoto o sombreado del vuelo activo) con medidas, volúmenes y etiquetas, y las tablas de todos los resultados.</div>
       <div class="fila" style="margin-top:10px"><button class="btn prim crece" data-pdf>Informe PDF</button><button class="btn" data-csv>Excel (CSV)</button></div></div>`));
     $('[data-pdf]', c).onclick = () => { aviso('Generando informe…'); descargar(`/api/exportar/informe?vuelo=${E.vueloId || ''}&orto=${E.ortoId || ''}`); };
     $('[data-csv]', c).onclick = () => descargar('/api/exportar/csv');

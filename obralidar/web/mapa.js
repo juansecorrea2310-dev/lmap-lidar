@@ -113,7 +113,7 @@ export class Mapa {
       if (r.vuelo && vueloActivo && r.vuelo !== vueloActivo && r.tipo !== 'distancia' && r.tipo !== 'area') continue;
       const g = r.geometria;
       const geom = r.tipo === 'etiqueta' ? new ol.geom.Point(g[0]) : (r.tipo === 'volumen' || r.tipo === 'area') ? new ol.geom.Polygon([[...g, g[0]]]) : new ol.geom.LineString(g);
-      const et = r.tipo === 'etiqueta' && r.xyz ? `P${r.numero || ''}\nN ${r.xyz[1].toFixed(3)}\nE ${r.xyz[0].toFixed(3)}${r.xyz[2] != null ? `\nZ ${r.xyz[2].toFixed(3)}` : ''}` : (r.etiqueta || r.titulo);
+      const et = r.tipo === 'etiqueta' && r.xyz ? `${r.descripcion || `P${r.numero || ''}`}\nN ${r.xyz[1].toFixed(3)}\nE ${r.xyz[0].toFixed(3)}${r.xyz[2] != null ? `\nZ ${r.xyz[2].toFixed(3)}` : ''}` : (r.etiqueta || r.titulo);
       this.srcRes.addFeature(new ol.Feature({ geometry: geom, tipo: r.tipo, etiqueta: et, id: r.id }));
     }
   }

@@ -263,6 +263,52 @@ class Proyecto:
             self.vuelos[vid]["tiene_dtm"] = True
             self.guardar()
 
+    def quitar_dtm(self, vid):
+        """El vuelo vuelve a quedar sin terreno calculado."""
+        with self.lock:
+            (self.dir_vuelo(vid) / "dtm.tif").unlink(missing_ok=True)
+            self._rej.pop((vid, "dtm"), None)
+            n = self._nubes.get(vid)
+            if n is not None:
+                n.dtm = None; n.hag = None
+                self._guardar_muestra(vid, n)
+            self.vuelos[vid]["tiene_dtm"] = False
+            self.guardar()
+
+    def trasladar_vuelo(self, vid, dx, dy, dz):
+        """Mueve todo el vuelo (rejillas, muestra, medidas y etiquetas) dx, dy, dz metros.
+        Las rejillas se trasladan tal cual (sin remuestrear): no se pierde nada."""
+        d = self.dir_vuelo(vid)
+        with self.lock:
+            for k in [k for k in self._rej if k[0] == vid]:
+                self._rej.pop(k)
+            self._nubes.pop(vid, None)
+            for f in d.rglob("*.tif"):
+                r = Rejilla.abrir(f, f.stem.upper())
+                r.x0 += dx; r.y0 += dy
+                r.data = (r.data.astype(np.float64) + dz).astype(r.data.dtype)
+                r.guardar(f)
+            m = d / "muestra.npz"
+            if m.exists():
+                z = dict(np.load(m, allow_pickle=False))
+                if len(z.get("x", [])):
+                    z["x"] = z["x"] + dx; z["y"] = z["y"] + dy; z["z"] = (z["z"].astype(np.float64) + dz).astype(z["z"].dtype)
+                np.savez(m, **z)
+            v = self.vuelos[vid]
+            if v.get("extent"):
+                x0, x1, y0, y1 = v["extent"]; v["extent"] = [x0 + dx, x1 + dx, y0 + dy, y1 + dy]
+            a = v.get("ajuste") or [0.0, 0.0, 0.0]
+            v["ajuste"] = [a[0] + dx, a[1] + dy, a[2] + dz]
+            mv = lambda q: [q[0] + dx, q[1] + dy] + ([None if q[2] is None else q[2] + dz] if len(q) > 2 else [])
+            for r in self.resultados:
+                if r.get("vuelo") != vid:
+                    continue
+                if r.get("geometria"):
+                    r["geometria"] = [mv(q) for q in r["geometria"]]
+                if isinstance(r.get("xyz"), list) and r["xyz"]:
+                    r["xyz"] = [mv(q) for q in r["xyz"]] if isinstance(r["xyz"][0], list) else mv(r["xyz"])
+            self.guardar()
+
     def quitar_vuelo(self, vid):
         import shutil
         with self.lock:

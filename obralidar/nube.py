@@ -72,7 +72,8 @@ def clases_manuales(x, y, z, selecciones, origen):
               np.asarray(z, np.float64) - origen[2], np.ones(len(x))]
     for s in selecciones:
         M = np.asarray(s["mvp"], np.float64).reshape(4, 4).T     # three.js guarda por columnas
-        c = P @ M.T
+        d = s.get("desfase")   # si la nube se trasladó después de hacer la selección
+        c = (P - np.r_[d, 0.0]) @ M.T if d else P @ M.T
         w = c[:, 3]
         delante = w > 1e-9
         if not delante.any():
@@ -109,7 +110,7 @@ def _cobertura(cnt, nf, nc, x0, y0, res, lado=70):
 def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
               progreso: Callable[[float, str], None] | None = None,
               cancelar: Callable[[], bool] | None = None,
-              crs_manual: str | None = None, selecciones=None, origen=None, mapa=None) -> Nube:
+              crs_manual: str | None = None, selecciones=None, origen=None, mapa=None, desplazar=None) -> Nube:
     """Lee un LAS/LAZ completo por bloques.
 
     - Las rejillas (DSM, mínimo, suelo) usan TODOS los puntos.
@@ -128,6 +129,8 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
     n_total = int(sum(c.point_count for c in cabeceras))
     xmin = min(c.mins[0] for c in cabeceras); ymin = min(c.mins[1] for c in cabeceras)
     xmax = max(c.maxs[0] for c in cabeceras); ymax = max(c.maxs[1] for c in cabeceras)
+    dx, dy, dz = (desplazar or (0.0, 0.0, 0.0))   # ajuste de la nube a un punto conocido
+    xmin += dx; xmax += dx; ymin += dy; ymax += dy
     ancho, alto = xmax - xmin, ymax - ymin
     # ajustar resolución si la rejilla sería enorme
     while (ancho / res + 1) * (alto / res + 1) > MAX_CELDAS:
@@ -157,9 +160,9 @@ def leer_nube(ruta, res: float = 0.5, max_puntos: int = 4_000_000,
         for pts in f.chunk_iterator(bloque):
             if cancelar and cancelar():
                 raise Cancelado()
-            x = np.asarray(pts.x, np.float64)
-            y = np.asarray(pts.y, np.float64)
-            z = np.asarray(pts.z, np.float32)
+            x = np.asarray(pts.x, np.float64) + dx
+            y = np.asarray(pts.y, np.float64) + dy
+            z = (np.asarray(pts.z, np.float64) + dz).astype(np.float32)
             cls = np.asarray(pts.classification, np.uint8)
             man = clases_manuales(x, y, z, selecciones, origen) if selecciones else None
             if man is not None:
@@ -390,7 +393,7 @@ def alturas_objetos(nube: Nube) -> Rejilla:
 
 
 def exportar_las_clasificada(nube: Nube, ruta_salida: str, umbral_suelo=0.25, progreso=None,
-                             cancelar=None, entrada=None, selecciones=None, origen=None):
+                             cancelar=None, entrada=None, selecciones=None, origen=None, desplazar=None):
     """Reescribe el LAS/LAZ completo con suelo (2), ruido bajo (7) y altura sobre terreno (HAG)."""
     import laspy
     prog = progreso or (lambda f, m: None)
@@ -398,7 +401,7 @@ def exportar_las_clasificada(nube: Nube, ruta_salida: str, umbral_suelo=0.25, pr
         raise ValueError("Primero calcula el terreno (DTM)")
     with laspy.open(entrada or partes_nube(nube.ruta)[0]) as f:
         hdr = laspy.LasHeader(point_format=f.header.point_format.id, version=f.header.version)
-        hdr.offsets = f.header.offsets
+        hdr.offsets = np.asarray(f.header.offsets) + np.asarray(desplazar or (0, 0, 0), float)
         hdr.scales = f.header.scales
         for v in f.header.vlrs:
             hdr.vlrs.append(v)
@@ -416,6 +419,9 @@ def exportar_las_clasificada(nube: Nube, ruta_salida: str, umbral_suelo=0.25, pr
                 for nm in pts.point_format.dimension_names:
                     rec[nm] = pts[nm]
                 x, y, z = np.asarray(pts.x), np.asarray(pts.y), np.asarray(pts.z)
+                if desplazar and any(desplazar):
+                    x = x + desplazar[0]; y = y + desplazar[1]; z = z + desplazar[2]
+                    rec.x = x; rec.y = y; rec.z = z
                 hag = z - nube.dtm.muestrear(x, y)
                 cls = np.asarray(pts.classification).copy()
                 es_ruido = np.isin(cls, CLASES_RUIDO)

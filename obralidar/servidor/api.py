@@ -245,6 +245,101 @@ def importar_vuelo(ruta: str = Body(""), rutas: list = Body(None), nombre: str =
     return t.a_dict()
 
 
+def _guardar_terreno_previo(p, vid, motivo):
+    """Antes de reemplazar el terreno guarda el actual (o que no había) para poder volver atrás."""
+    import shutil
+    d = p.dir_vuelo(vid) / "terrenos"; d.mkdir(exist_ok=True)
+    v = p.vuelos[vid]
+    hist = list(v.get("terrenos_prev") or [])
+    act = p.dir_vuelo(vid) / "dtm.tif"
+    nombre = f"{dt.datetime.now().strftime('%Y%m%d%H%M%S%f')}.tif"
+    if act.exists():
+        shutil.copy2(act, d / nombre)
+    hist.append({"archivo": nombre if act.exists() else None, "motivo": motivo,
+                 "fecha": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                 "params": (v.get("params") or {}).get("terreno"), "ediciones": len(v.get("ediciones_dtm") or [])})
+    while len(hist) > 10:
+        viejo = hist.pop(0)
+        if viejo.get("archivo"):
+            (d / viejo["archivo"]).unlink(missing_ok=True)
+    with p.lock:
+        v["terrenos_prev"] = hist; p.guardar()
+
+
+@app.post("/api/vuelos/{vid}/terreno/revertir")
+def revertir_terreno(vid: str):
+    """Vuelve al terreno que había antes del último cálculo (o a ninguno)."""
+    p = P(); v = _vuelo(vid)
+    hist = list(v.get("terrenos_prev") or [])
+    if not hist:
+        raise HTTPException(400, "No hay un terreno anterior al que volver")
+    ult = hist.pop()
+    d = p.dir_vuelo(vid) / "terrenos"
+    if ult.get("archivo") and (d / ult["archivo"]).exists():
+        p.nube(vid)
+        p.fijar_dtm(vid, Rejilla.abrir(d / ult["archivo"], "DTM"))
+        (d / ult["archivo"]).unlink(missing_ok=True)
+    else:
+        p.quitar_dtm(vid)
+    _borrar_ediciones(p, vid)
+    with p.lock:
+        v["terrenos_prev"] = hist
+        if ult.get("params") is not None:
+            v.setdefault("params", {})["terreno"] = ult["params"]
+        p.guardar()
+    _png_cache.clear()
+    return {"tiene_dtm": v.get("tiene_dtm", False), "quedan": len(hist)}
+
+
+@app.post("/api/vuelos/{vid}/ajustar")
+def ajustar_vuelo(vid: str, dx: float = Body(0.0), dy: float = Body(0.0), dz: float = Body(0.0)):
+    """Traslada toda la nube (y su terreno, medidas y etiquetas) a coordenadas o cota conocidas."""
+    p = P(); _vuelo(vid)
+    if max(abs(dx), abs(dy)) > 50_000 or abs(dz) > 5_000:
+        raise HTTPException(400, "El ajuste es demasiado grande: revisa las coordenadas")
+    if not (dx or dy or dz):
+        raise HTTPException(400, "No hay nada que ajustar")
+    p.trasladar_vuelo(vid, float(dx), float(dy), float(dz))
+    _png_cache.clear()
+    return {"ajuste": p.vuelos[vid]["ajuste"]}
+
+
+@app.get("/api/exportar/etiquetas")
+def exportar_etiquetas(formato: str = "csv", vuelo: str = ""):
+    """Etiquetas guardadas: csv (PNEZD para Civil 3D), txt (P N E Z con espacios) o dxf (puntos + texto)."""
+    from .. import civil
+    p = P()
+    et = [r for r in p.resultados if r["tipo"] == "etiqueta" and (not vuelo or r.get("vuelo") in (vuelo, None))]
+    if not et:
+        raise HTTPException(400, "No hay etiquetas guardadas")
+    pts = [{"nombre": r.get("descripcion") or f"P{r.get('numero', i + 1)}", "xyz": r["xyz"]} for i, r in enumerate(et)]
+    nom = _seguro(p.vuelos[vuelo]["nombre"]) if vuelo in p.vuelos else "obra"
+    if formato == "dxf":
+        ruta = p.exportes / f"{nom}_etiquetas.dxf"
+        civil.dxf_polilineas(ruta, [], pts)
+    elif formato == "txt":
+        ruta = p.exportes / f"{nom}_etiquetas.txt"
+        with open(ruta, "w", encoding="utf-8") as fh:
+            fh.write("PUNTO\tNORTE\tESTE\tCOTA\n")
+            for q in pts:
+                x, y, z = q["xyz"]
+                fh.write(f"{q['nombre']}\t{y:.3f}\t{x:.3f}\t{'' if z is None else f'{z:.3f}'}\n")
+    else:
+        ruta = p.exportes / f"{nom}_etiquetas_PNEZD.csv"
+        civil.csv_pnezd(ruta, [], pts)
+    return _descarga(ruta)
+
+
+@app.delete("/api/etiquetas")
+def borrar_etiquetas(vuelo: str = ""):
+    p = P()
+    with p.lock:
+        antes = len(p.resultados)
+        p.resultados[:] = [r for r in p.resultados if not (r["tipo"] == "etiqueta" and (not vuelo or r.get("vuelo") in (vuelo, None)))]
+        p.guardar()
+    return {"borradas": antes - len(p.resultados)}
+
+
 def _calcular_terreno(p: Proyecto, vid, params, progreso=None):
     zmin = p.rejilla(vid, "zmin")
     if zmin is None:
@@ -256,6 +351,7 @@ def _calcular_terreno(p: Proyecto, vid, params, progreso=None):
                              cubierto=np.isfinite(p.rejilla(vid, "dsm").data) if p.rejilla(vid, "dsm") is not None else None, **kw)
     dtm.nombre = "DTM"
     p.nube(vid)  # asegura la muestra en memoria para calcular alturas
+    _guardar_terreno_previo(p, vid, "Calcular terreno")
     p.fijar_dtm(vid, dtm)
     _borrar_ediciones(p, vid)   # un terreno recalculado parte de cero
     with p.lock:
@@ -263,6 +359,17 @@ def _calcular_terreno(p: Proyecto, vid, params, progreso=None):
         p.guardar()
     _png_cache.clear()
     return {"vuelo": vid}
+
+
+def _sels_con_desfase(v):
+    """Selecciones a mano con el desfase de la nube trasladada después de hacerlas."""
+    a = v.get("ajuste") or [0.0, 0.0, 0.0]
+    out = []
+    for s in v.get("clasif_manual") or []:
+        b = s.get("ajuste") or [0.0, 0.0, 0.0]
+        d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+        out.append({**s, "desfase": d if any(d) else None})
+    return out
 
 
 # ---------------------------------------------------------------- clasificación a mano (lazo en el 3D)
@@ -274,7 +381,7 @@ def agregar_seleccion(vid: str, s: dict = Body(...)):
     if s.get("accion") not in CLASE_MANUAL or len(s.get("mvp") or []) != 16 or len(s.get("poly") or []) < 3:
         raise HTTPException(400, "Selección no válida")
     sel = {"accion": s["accion"], "mvp": [float(a) for a in s["mvp"]], "poly": [[float(a), float(b)] for a, b in s["poly"]],
-           "aplicada": False}
+           "aplicada": False, "ajuste": list(v.get("ajuste") or [0.0, 0.0, 0.0])}
     n = p.nube(vid)
     cuantos = 0
     if n is not None and n.n:
@@ -309,7 +416,7 @@ def reclasificar(vid: str):
     falta = [r for r in partes_nube(v["ruta_nube"]) if not Path(r).exists()]
     if falta:
         raise HTTPException(400, f"No se encuentra el archivo original de la nube: {falta[0]}")
-    sels = list(v.get("clasif_manual") or [])
+    sels = _sels_con_desfase(v)
 
     def tarea(progreso, cancelar, log, mapa):
         n_ant = p.nube(vid)
@@ -317,7 +424,7 @@ def reclasificar(vid: str):
         maxp = int((v.get("params") or {}).get("max_puntos") or max(v.get("n_muestra") or 0, 1_000_000))
         n = leer_nube(v["ruta_nube"], res, maxp, mapa=mapa, progreso=lambda f, m: progreso(0.75 * f, m), cancelar=cancelar,
                       crs_manual=(n_ant.crs if n_ant else None) or p.meta.get("crs"),
-                      selecciones=sels, origen=p.meta["origen"])
+                      selecciones=sels, origen=p.meta["origen"], desplazar=v.get("ajuste"))
         p.actualizar_nube(vid, n)
         log(f"Clasificación a mano: {len(sels)} selecciones aplicadas a {n.n_total:,} puntos")
         _calcular_terreno(p, vid, (v.get("params") or {}).get("terreno") or {}, lambda f, m: progreso(0.75 + 0.25 * f, m))
@@ -791,7 +898,7 @@ def exportar_civil(vuelo: str = "", formato: str = "dxf", paso: float = 1.0, con
     p = P()
     nom = _seguro(p.vuelos[vuelo]["nombre"]) if vuelo in p.vuelos else "obra"
     polis = _polis3d(p, vuelo)
-    etq = [{"nombre": f"P{r.get('numero', i + 1)}", "xyz": r["xyz"]} for i, r in enumerate(
+    etq = [{"nombre": r.get("descripcion") or f"P{r.get('numero', i + 1)}", "xyz": r["xyz"]} for i, r in enumerate(
         r for r in p.resultados if r["tipo"] == "etiqueta" and (not vuelo or r.get("vuelo") in (vuelo, None)))]
     if formato in ("dxf", "csv") and not polis and not etq:
         raise HTTPException(400, "Todavía no hay polilíneas 3D ni etiquetas: dibújalas con Polilínea 3D (L) o Etiqueta (E)")
@@ -969,6 +1076,8 @@ def editar_resultado(rid: str, datos: dict = Body(...)):
                     r["titulo"] = datos["titulo"]
                 if "nota" in datos:
                     r["nota"] = datos["nota"]
+                if "descripcion" in datos and r["tipo"] == "etiqueta":
+                    r["descripcion"] = str(datos["descripcion"])[:60]
         p.guardar()
     return {"ok": True}
 
@@ -1050,16 +1159,18 @@ def exportar_las(vuelo: str = Body(..., embed=True)):
     falta = [r for r in partes if not Path(r).exists()]
     if falta:
         raise HTTPException(400, f"No se encuentra el archivo original: {falta[0]}")
-    sels = [s for s in (v.get("clasif_manual") or [])]
+    sels = _sels_con_desfase(v)
+    desp = v.get("ajuste")
     org = p.meta.get("origen")
 
     def tarea(progreso, cancelar):
         if len(partes) == 1:
             ruta = p.exportes / f"{_seguro(v['nombre'])}_clasificada.laz"
-            exportar_las_clasificada(n, str(ruta), progreso=progreso, cancelar=cancelar, selecciones=sels, origen=org)
+            exportar_las_clasificada(n, str(ruta), progreso=progreso, cancelar=cancelar, selecciones=sels, origen=org,
+                                     desplazar=desp)
         else:   # vuelo en varias partes: una nube clasificada por parte, juntas en un zip
             ruta = _exportar_por_partes(p, v, partes, "clasificada", progreso, lambda ent, sal, pr: exportar_las_clasificada(
-                n, sal, progreso=pr, cancelar=cancelar, entrada=ent, selecciones=sels, origen=org))
+                n, sal, progreso=pr, cancelar=cancelar, entrada=ent, selecciones=sels, origen=org, desplazar=desp))
         return {"archivo": str(ruta), "descarga": f"/api/exportes/{ruta.name}"}
     return gestor.lanzar(f"Nube clasificada · {v['nombre']}", tarea).a_dict()
 

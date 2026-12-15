@@ -216,7 +216,7 @@ export class Vista3D {
       if (r.tipo === 'etiqueta' && r.xyz && r.xyz[2] != null) {
         const p = V(r.xyz);
         this.extrasG.add(this._marcas([p], 0xffd24d, 10));
-        this.extrasG.add(this._etiqueta(`P${r.numero || ''}  N ${r.xyz[1].toFixed(3)}  E ${r.xyz[0].toFixed(3)}  Z ${r.xyz[2].toFixed(3)}`, p.x, p.y, p.z + 1.5));
+        this.extrasG.add(this._etiqueta(`${r.descripcion || `P${r.numero || ''}`}  N ${r.xyz[1].toFixed(3)}  E ${r.xyz[0].toFixed(3)}  Z ${r.xyz[2].toFixed(3)}`, p.x, p.y, p.z + 1.5));
       } else if (r.tipo === 'polilinea3d' && r.xyz) {
         const P = r.xyz.filter(q => q[2] != null).map(V); if (P.length < 2) continue;
         this.extrasG.add(this._linea(P, 0x39d98a)); this.extrasG.add(this._marcas(P, 0x39d98a, 4));
