@@ -1,8 +1,8 @@
 {
- "version": "2.9.0",
- "fecha": "2026-12-15 09:39",
- "notas": "Vista 3D → Clasificar a mano: encierra puntos con Lazo o Rectángulo y márcalos como Terreno, No es terreno o Eliminar (ruido). Luego Aplicar y recalcular terreno lee la nube completa con tus correcciones. También se aplican al exportar la nube clasificada.",
- "archivo": "LMap_LiDAR_2.9.0.zip",
- "sha256": "8b35784cc3b9b052612b0d11dc745b1b4c5cee104c708e31e168a56a8bcd9adf",
+ "version": "2.10.0",
+ "fecha": "2026-12-15 11:13",
+ "notas": "Procesos: el porcentaje avanza dentro de cada paso (puntos, emparejado, reconstrucción) y se ve el tiempo transcurrido y lo que falta. Mapa en vivo: cuadros del video y fotos (gris pendiente, amarillo en proceso, verde ubicado, rojo no ubicado) y la zona ya leída de una nube LAS. Botón Mi ubicación en Capas.",
+ "archivo": "LMap_LiDAR_2.10.0.zip",
+ "sha256": "f6fc19c1f17fd82bf8b0264bd17ed2cf1c5ada1a9670b09055cedd725fd6cb85",
  "librerias": "74fe113055c6639b698c4cf58d54022572b4d52d860b190912338d6bc6bd1303"
 }
